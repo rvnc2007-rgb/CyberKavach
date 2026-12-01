@@ -24,8 +24,13 @@ def normalize_label(val) -> int:
 
 
 def find_columns(df):
+    # Handle Kaggle spam.csv columns (v1 = label, v2 = text)
+    if "v1" in df.columns and "v2" in df.columns:
+        return "v2", "v1"
+
     text_candidates = ["text", "message", "description", "content", "sms", "url", "body", "tweet", "email"]
     label_candidates = ["label", "target", "class", "category", "type", "is_scam", "status"]
+
     text_col = next((c for c in df.columns if c.lower() in text_candidates), df.columns[0])
     label_col = next((c for c in df.columns if c.lower() in label_candidates), df.columns[-1])
     return text_col, label_col
@@ -36,7 +41,7 @@ def prepare_all_data():
     dfs = []
 
     print("=" * 60)
-    print("CYBERKAVACH: PREPARING UNIFIED MULTILINGUAL DATASET")
+    print("CYBERKAVACH: PREPARING UNIFIED MULTILINGUAL + ENGLISH DATASET")
     print("=" * 60)
 
     # 1. Core Indian telecom & everyday rules
@@ -67,13 +72,42 @@ def prepare_all_data():
         })
         dfs.append(cleaned_m)
         print(f"  -> Ingested {len(cleaned_m):,} multilingual samples")
-    else:
-        print("  -> WARNING: multilingual_scam_dataset.csv missing or empty! Run generate_multilingual_data.py first.")
 
-    # 3. Ingest Indian Scam CSVs
+    # 3. Ingest UCI SMS Spam Collection (TSV: SMSSpamCollection)
+    uci_tsv = os.path.join(RAW_DIR, "SMSSpamCollection")
+    if os.path.exists(uci_tsv):
+        print(f"Reading UCI SMS Spam Collection (TSV): {uci_tsv}")
+        udf = pd.read_csv(uci_tsv, sep="\t", header=None, names=["label", "text"], encoding="utf-8", on_bad_lines="skip")
+        cleaned_u = pd.DataFrame({
+            "text": udf["text"].apply(normalize_text),
+            "label": udf["label"].apply(normalize_label),
+            "language": "en",
+        })
+        dfs.append(cleaned_u)
+        print(f"  -> Ingested {len(cleaned_u):,} UCI English SMS samples")
+
+    # 4. Ingest UCI / Kaggle English Spam CSVs (e.g., uci_sms_spam.csv or spam.csv)
+    english_csvs = sorted(set(
+        glob.glob(os.path.join(RAW_DIR, "*uci*sms*.csv")) +
+        glob.glob(os.path.join(RAW_DIR, "*sms_spam*.csv")) +
+        glob.glob(os.path.join(RAW_DIR, "spam.csv"))
+    ))
+    for path in english_csvs:
+        print(f"Reading English SMS CSV: {path}")
+        edf = pd.read_csv(path, encoding="latin1", on_bad_lines="skip")
+        t_col, l_col = find_columns(edf)
+        cleaned_e = pd.DataFrame({
+            "text": edf[t_col].apply(normalize_text),
+            "label": edf[l_col].apply(normalize_label),
+            "language": "en",
+        })
+        dfs.append(cleaned_e)
+        print(f"  -> Ingested {len(cleaned_e):,} English samples from {os.path.basename(path)}")
+
+    # 5. Ingest Indian Scam CSVs
     for path in glob.glob(os.path.join(RAW_DIR, "*Indian_Online_Scam*.csv")):
         print(f"Reading Indian Scam CSV: {path}")
-        df = pd.read_csv(path)
+        df = pd.read_csv(path, encoding="utf-8", on_bad_lines="skip")
         t_col, l_col = find_columns(df)
         dfs.append(pd.DataFrame({
             "text": df[t_col].apply(normalize_text),
@@ -81,7 +115,7 @@ def prepare_all_data():
             "language": "en",
         }))
 
-    # 4. Ingest Indian Scam JSONs
+    # 6. Ingest Indian Scam JSONs
     for path in glob.glob(os.path.join(RAW_DIR, "*Indian_Online_Scam*.json")):
         print(f"Reading Indian Scam JSON: {path}")
         try:
@@ -97,12 +131,12 @@ def prepare_all_data():
         except Exception as e:
             print(f"  -> Skipped JSON ({e})")
 
-    # 5. Ingest final_dataset.csv in chunks
+    # 7. Ingest final_dataset.csv in chunks (if present)
     final_csv = os.path.join(RAW_DIR, "final_dataset.csv")
     if os.path.exists(final_csv):
         print("Reading final_dataset.csv in chunks...")
         total_rows = 0
-        for i, chunk in enumerate(pd.read_csv(final_csv, chunksize=50000, low_memory=False), 1):
+        for i, chunk in enumerate(pd.read_csv(final_csv, chunksize=50000, low_memory=False, on_bad_lines="skip"), 1):
             t_col, l_col = find_columns(chunk)
             sub = pd.DataFrame({
                 "text": chunk[t_col].apply(normalize_text),
@@ -115,7 +149,7 @@ def prepare_all_data():
                 print(f"  ...processed {total_rows:,} rows")
         print(f"  -> Ingested {total_rows:,} rows from final_dataset.csv")
 
-    # 6. Merge, clean, deduplicate (keep multilingual rows first so their language tag is preserved)
+    # 8. Merge, clean, deduplicate (keep multilingual rows first so their language tag is preserved)
     full_df = pd.concat(dfs, ignore_index=True)
     full_df = full_df.dropna(subset=["text", "label"])
     full_df = full_df[full_df["text"] != ""]
@@ -123,7 +157,7 @@ def prepare_all_data():
 
     full_df.to_csv(OUTPUT_FILE, index=False, encoding="utf-8")
     print("\n" + "=" * 60)
-    print(f"SUCCESS! Saved {len(full_df):,} samples to {OUTPUT_FILE}")
+    print(f"SUCCESS! Saved {len(full_df):,} unique samples to {OUTPUT_FILE}")
     print("\nBreakdown by language & label (0=HAM, 1=SPAM/SCAM):")
     print(full_df.groupby(["language", "label"]).size().unstack(fill_value=0))
     print("=" * 60)
