@@ -1,8 +1,9 @@
 /**
  * CyberKavach Multilingual Fraud, Phishing, Spam & Telecom Detection Engine (Client-Side Fallback)
  * - Supports English, Hindi/Hinglish, Telugu/Tenglish, Bengali/Banglish, and Marathi/Marathlish
+ * - Inspects URL structure (IP links, '@' tricks, punycode, shorteners, risky TLDs, brand lookalikes)
+ * - Flags fake internship / fee-for-offer scams, spoofed VoIP caller IDs, international scam prefixes, and community-reported numbers
  * - Passes genuine Indian mobile numbers (6-9 series), landlines, toll-free, and official helplines
- * - Flags spoofed VoIP caller IDs, international scam prefixes, and community-reported numbers
  */
 
 const OFFICIAL_HELPLINES = {
@@ -77,6 +78,121 @@ const TELECOM_PREFIX_RULES = [
   }
 ];
 
+const IMPERSONATED_BRANDS = {
+  sbi: ['sbi.co.in', 'onlinesbi.sbi', 'yonobusiness.sbi'],
+  hdfc: ['hdfcbank.com'],
+  icici: ['icicibank.com'],
+  axis: ['axisbank.com'],
+  paytm: ['paytm.com'],
+  phonepe: ['phonepe.com'],
+  irctc: ['irctc.co.in'],
+  epfo: ['epfindia.gov.in'],
+  parivahan: ['parivahan.gov.in'],
+  internshala: ['internshala.com'],
+  aicte: ['aicte-india.org']
+};
+
+const SHORTENER_DOMAINS = [
+  'bit.ly',
+  'tinyurl.com',
+  't.co',
+  'cutt.ly',
+  'rb.gy',
+  'shorturl.at',
+  'is.gd',
+  'ow.ly',
+  'tiny.cc'
+];
+
+const RISKY_TLDS = [
+  '.xyz',
+  '.top',
+  '.tk',
+  '.ml',
+  '.cf',
+  '.click',
+  '.vip',
+  '.buzz',
+  '.club',
+  '.apk'
+];
+
+function analyzeUrlsInText(rawText) {
+  let urlFloor = 0;
+  const urlSignals = [];
+
+  const rawUrls =
+    rawText.match(
+      /https?:\/\/[^\s]+|www\.[^\s]+|\b(?:bit\.ly|tinyurl\.com|t\.co|cutt\.ly|rb\.gy|shorturl\.at|is\.gd|ow\.ly|tiny\.cc)\/[^\s]+/gi
+    ) || [];
+
+  for (const rawUrl of rawUrls) {
+    const cleaned = rawUrl.replace(/[.,!?;:)\]"']+$/, '');
+    const candidate = cleaned.includes('://') ? cleaned : `http://${cleaned}`;
+
+    const parts = candidate.split('/');
+    const authority = parts.length > 2 ? parts[2] : '';
+    if (authority.includes('@')) {
+      urlFloor = Math.max(urlFloor, 90);
+      urlSignals.push("URL contains '@' credential/host trick");
+    }
+
+    let host = '';
+    try {
+      host = new URL(candidate).hostname.toLowerCase().replace(/^\.+|\.+$/g, '');
+    } catch {
+      continue;
+    }
+    if (!host) continue;
+
+    // Direct IPv4 address host
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+      urlFloor = Math.max(urlFloor, 88);
+      urlSignals.push(`Direct IP address link (${host})`);
+    }
+
+    // Punycode homograph lookalike domain
+    if (host.includes('xn--')) {
+      urlFloor = Math.max(urlFloor, 90);
+      urlSignals.push(`Punycode lookalike domain (${host})`);
+    }
+
+    // Excessive subdomains
+    if ((host.match(/\./g) || []).length >= 4) {
+      urlFloor = Math.max(urlFloor, 75);
+      urlSignals.push(`Excessive subdomains (${host})`);
+    }
+
+    // URL shortener hiding real destination
+    if (SHORTENER_DOMAINS.some((s) => host === s || host.endsWith(`.${s}`))) {
+      urlFloor = Math.max(urlFloor, 55);
+      urlSignals.push(`Shortened URL hides destination (${host})`);
+    }
+
+    // High-risk TLD
+    if (RISKY_TLDS.some((tld) => host.endsWith(tld))) {
+      urlFloor = Math.max(urlFloor, 70);
+      urlSignals.push(`High-risk domain extension (${host})`);
+    }
+
+    // Brand spoofing check against official domains
+    for (const [brand, officialList] of Object.entries(IMPERSONATED_BRANDS)) {
+      const brandRegex = new RegExp(`(?:^|[^a-z0-9])${brand}(?:$|[^a-z0-9])`, 'i');
+      if (brandRegex.test(host)) {
+        const isOfficial = officialList.some(
+          (dom) => host === dom || host.endsWith(`.${dom}`)
+        );
+        if (!isOfficial) {
+          urlFloor = Math.max(urlFloor, 92);
+          urlSignals.push(`Possible ${brand.toUpperCase()} lookalike domain (${host})`);
+        }
+      }
+    }
+  }
+
+  return { urlFloor, urlSignals };
+}
+
 const TOKEN_WEIGHTS = {
   // High-risk financial & KYC scam triggers (English)
   kyc: 2.3,
@@ -104,7 +220,7 @@ const TOKEN_WEIGHTS = {
   interrogation: 2.4,
   skype: 1.8,
 
-  // Lottery, Job, Crypto & Investment traps
+  // Lottery, Job, Internship, Crypto & Investment traps
   lottery: 2.8,
   kbc: 3.0,
   jackpot: 2.5,
@@ -117,6 +233,9 @@ const TOKEN_WEIGHTS = {
   prepaid: 2.0,
   commission: 1.8,
   parttime: 1.9,
+  internship: 1.4,
+  stipend: 1.2,
+  registration: 1.1,
   crypto: 1.7,
   ipo: 1.4,
   double: 1.6,
@@ -164,15 +283,18 @@ const TOKEN_WEIGHTS = {
   'इनाम': 2.0,
   'सीबीआई': 2.8,
   'बिजली': 2.0,
+  'इंटर्नशिप': 1.4,
   'బ్లాక్': 2.2,
   'లాటరీ': 2.8,
   'వెంటనే': 1.6,
   'బహుమతి': 2.0,
   'విద్యుత్': 2.0,
+  'ఇంటర్న్‌షిప్': 1.4,
   'ব্লক': 2.2,
   'লটারি': 2.8,
   'পুরস্কার': 2.0,
   'কাস্টমস': 2.5,
+  'ইন্টার্নশিপ': 1.4,
   'फसवणूक': 2.4,
   'बक्षीस': 2.0,
   'वीज': 2.0
@@ -542,11 +664,13 @@ export function predictFraudWithML(
     }
   }
 
-  // 3. COMPOUND MULTILINGUAL SCAM PATTERN DETECTORS
+  // 3. INTEGRATED URL STRUCTURE & BRAND-SPOOFING CHECKER
   const detectedIndicators = [];
   let ruleFloorScore = 0;
 
+  const { urlFloor, urlSignals } = analyzeUrlsInText(text);
   const hasUrl =
+    urlSignals.length > 0 ||
     /(https?:\/\/[^\s]+|www\.[^\s]+|[a-z0-9-]+\.(?:ly|xyz|top|apk|tk|ml|cf|click|link|vip|buzz|club|online|site)\b)/i.test(
       lower
     );
@@ -557,6 +681,16 @@ export function predictFraudWithML(
   const hasMaliciousTld =
     /\.(?:xyz|top|tk|ml|cf|click|vip|buzz|club|apk)\b/i.test(lower);
 
+  if (urlSignals.length > 0) {
+    ruleFloorScore = Math.max(ruleFloorScore, urlFloor);
+    urlSignals.forEach((sig) => {
+      if (!detectedIndicators.includes(sig)) {
+        detectedIndicators.push(sig);
+      }
+    });
+  }
+
+  // 4. COMPOUND MULTILINGUAL SCAM PATTERN DETECTORS
   // A. Malicious APK / Remote Screen-Sharing Malware
   if (
     lower.includes('.apk') ||
@@ -564,7 +698,9 @@ export function predictFraudWithML(
     /(download|install)\s+apk|anydesk|teamviewer|quicksupport|rustdesk/.test(lower)
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 98);
-    detectedIndicators.push('Malicious .APK / Remote Access App');
+    if (!detectedIndicators.includes('Malicious .APK / Remote Access App')) {
+      detectedIndicators.push('Malicious .APK / Remote Access App');
+    }
   }
 
   // B. Digital Arrest / Law Enforcement / TRAI Impersonation
@@ -631,7 +767,23 @@ export function predictFraudWithML(
     detectedIndicators.push('UPI PIN / QR Receive-Money Scam');
   }
 
-  // G. Telegram / WhatsApp Part-Time Job / Task / VIP Stock IPO Scam
+  // G. Fake Internship Scam (Registration / Training / Certificate / Offer-Letter Fee or Task Bait)
+  if (
+    /(internship|intern\b|stipend|offer letter|placement guarantee|training fee|registration fee|joining fee|इंटर्नशिप|ఇంటర్న్‌షిప్|ইন্টার্নশিপ)/.test(
+      lower
+    ) &&
+    /(fee|fees|pay|payment|deposit|upi|gpay|phonepe|paytm|telegram|whatsapp|prepaid|task|rs\.?|₹|\b\d+\s*(?:rs|inr|₹)|certificate|security deposit|refundable|फीस|ఫీజు|ফি|शुल्क)/.test(
+      lower
+    ) &&
+    !/(credited|received|salary credited|orientation|interview scheduled|attendance|mentor)/.test(
+      lower
+    )
+  ) {
+    ruleFloorScore = Math.max(ruleFloorScore, 92);
+    detectedIndicators.push('Fake Internship / Fee-for-Offer Scam');
+  }
+
+  // H. Telegram / WhatsApp Part-Time Job / Task / VIP Stock IPO Scam
   if (
     /(part[\s-]?time|work from home|earn\s*(rs\.?|₹)?\s*\d+|youtube like|google map review|prepaid task|vip stock|ipo allotment|guaranteed profit|daily income|investment group|पार्ट टाइम जॉब|పార్ట్ టైమ్ జాబ్|পার্ট টাইম কাজ|पार्ट टाइम काम)/.test(
       lower
@@ -644,7 +796,7 @@ export function predictFraudWithML(
     detectedIndicators.push('Fake Part-Time Job / Investment Trap');
   }
 
-  // H. Emergency Relative / AI Voice-Clone Impersonation
+  // I. Emergency Relative / AI Voice-Clone Impersonation
   if (
     /\b(mom|dad|papa|mummy|bhai|bro|sister|son|daughter|beta|nanna|amma|baba|aai)\b/.test(
       lower
@@ -660,7 +812,7 @@ export function predictFraudWithML(
     detectedIndicators.push('Emergency Relative Money-Request Scam');
   }
 
-  // I. Traffic E-Challan Phishing
+  // J. Traffic E-Challan Phishing
   if (
     /(e-?challan|traffic challan|rto|parivahan)/.test(lower) &&
     (hasUrl || /(apk|pay immediately|blacklist|seize)/.test(lower))
@@ -669,18 +821,20 @@ export function predictFraudWithML(
     detectedIndicators.push('Fake Traffic E-Challan Phishing');
   }
 
-  // J. Shortened Link + Urgency / Action Phishing
+  // K. Shortened Link + Urgency / Action Phishing
   if (
     (isShortener || hasMaliciousTld) &&
-    /(urgent|verify|update|claim|win|won|free|click|pay|block|expire|reward|loan|bonus|turant|ventane)/.test(
+    /(urgent|verify|update|claim|win|won|free|click|pay|block|expire|reward|loan|bonus|turant|ventane|intern|offer)/.test(
       lower
     )
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 84);
-    detectedIndicators.push('Suspicious Shortened / High-Risk Link');
+    if (!detectedIndicators.includes('Suspicious Shortened / High-Risk Link')) {
+      detectedIndicators.push('Suspicious Shortened / High-Risk Link');
+    }
   }
 
-  // 4. LEGITIMATE TRANSACTIONAL SMS & REGIONAL OTP GUARD
+  // 5. LEGITIMATE TRANSACTIONAL SMS & REGIONAL OTP GUARD
   const isLegitTransactional =
     /(do not share|never share|not done by you|if not you|avl bal|available balance|out for delivery|delivered|recharge.*successful|booking confirmed|pnr\s*[:#-]?\s*\d+|valid for \d+ min|kisi ke saath share na|किसी के साथ शेयर न|सफलतापूर्वक भुगतान|evaritho share cheyakandi|ఎవరితో షేర్ చేయకండి|చెల్లించబడింది|karor sathe share korben na|কারোর সাথে শেয়ার করবেন না|ডেবিট করা হয়েছে|konyala hi sangu naka|कोणालाही सांगू नका|डेबिट झाली आहे|sangu nako|cheppaku|bolbi na)/.test(
       lower
@@ -708,7 +862,7 @@ export function predictFraudWithML(
     };
   }
 
-  // 5. UNICODE-SAFE WEIGHTED TOKEN + URL + PROMOTIONAL SPAM SCORING
+  // 6. UNICODE-SAFE WEIGHTED TOKEN + URL + PROMOTIONAL SPAM SCORING
   let z = -1.6;
   const tokens = lower
     .split(/[\s!"#$%&'()*+,\-./:;<=>?@[\]^_`{|}~।॥]+/)
@@ -725,12 +879,18 @@ export function predictFraudWithML(
 
   if (isShortener) {
     z += 2.2;
-    if (!detectedIndicators.includes('Suspicious Shortened / High-Risk Link')) {
+    if (
+      !detectedIndicators.some((ind) => ind.toLowerCase().includes('shortened'))
+    ) {
       detectedIndicators.push('Shortened URL detected');
     }
   } else if (hasMaliciousTld) {
     z += 2.0;
-    detectedIndicators.push('High-risk domain extension');
+    if (
+      !detectedIndicators.some((ind) => ind.toLowerCase().includes('extension'))
+    ) {
+      detectedIndicators.push('High-risk domain extension');
+    }
   } else if (hasUrl) {
     const urlMatch = lower.match(/(https?:\/\/[^\s]+|www\.[^\s]+)/i);
     if (urlMatch && calculateShannonEntropy(urlMatch[0]) > 4.0) {
@@ -774,7 +934,7 @@ export function predictFraudWithML(
     riskScore = Math.min(riskScore, 12);
   }
 
-  // 6. FINAL VERDICT CLASSIFICATION
+  // 7. FINAL VERDICT CLASSIFICATION
   if (riskScore >= 65) {
     return {
       status: 'DANGER',
@@ -789,8 +949,8 @@ export function predictFraudWithML(
       detected_indicators: detectedIndicators,
       engine: 'CyberKavach Multilingual Local Engine',
       actions: [
-        'Do NOT click any link, download any .APK file, or stay on a video call.',
-        'Never share your secret OTP, CVV, ATM PIN, or UPI PIN with anyone.',
+        'Do NOT click any link, download any .APK file, pay any registration/training fee, or stay on a video call.',
+        'Genuine internships, banks, utility providers, and police never demand fees or threaten arrest over chat/calls.',
         'Block the sender immediately and call 1930 if you lost money.'
       ]
     };
@@ -804,15 +964,18 @@ export function predictFraudWithML(
       score: riskScore,
       headline: isPromoSpam
         ? 'SPAM / PROMOTIONAL MARKETING MESSAGE'
-        : 'BE CAREFUL! SUSPICIOUS MESSAGE — VERIFY FIRST',
+        : 'BE CAREFUL! SUSPICIOUS MESSAGE OR LINK — VERIFY FIRST',
       simpleReason: isPromoSpam
         ? 'This looks like unsolicited promotional or marketing spam. Avoid clicking unknown offer links or sharing personal details.'
-        : 'This input contains cautionary signals (such as unverified links, urgency, or unsolicited offers). Verify through official channels first.',
+        : `This input contains cautionary signals (${
+            detectedIndicators.slice(0, 2).join(', ') ||
+            'unverified links, urgency, or unsolicited offers'
+          }). Verify through official channels first.`,
       detected_indicators: detectedIndicators,
       engine: 'CyberKavach Multilingual Local Engine',
       actions: [
-        'Never scan a QR code or enter your UPI PIN to receive money or cashback.',
-        'Do not share OTPs or apply for loans via random SMS/WhatsApp links.',
+        'Never scan a QR code, enter your UPI PIN to receive money, or pay upfront registration fees.',
+        'Verify directly on the official company or bank website instead of clicking SMS or shortened links.',
         'Send "FULLY BLOCK" to 1909 to reduce promotional SMS spam.'
       ]
     };
@@ -825,11 +988,11 @@ export function predictFraudWithML(
     score: riskScore,
     headline: 'LOOKS SAFE (NO OBVIOUS SCAM FOUND)',
     simpleReason:
-      'No known phishing links, .APK malware, spoofed caller patterns, lottery traps, or urgent extortion threats were found.',
+      'No known phishing links, lookalike domains, .APK malware, internship fee traps, spoofed caller patterns, or urgent extortion threats were found.',
     detected_indicators: detectedIndicators,
     engine: 'CyberKavach Multilingual Local Engine',
     actions: [
-      'Even on safe-looking messages, never share your secret OTP or UPI PIN.',
+      'Even on safe-looking messages, never share your secret OTP, UPI PIN, or pay upfront fees.',
       'Verify any sudden money request by calling the person directly on their known number.'
     ]
   };

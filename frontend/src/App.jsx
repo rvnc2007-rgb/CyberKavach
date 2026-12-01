@@ -36,7 +36,7 @@ import {
   Languages,
   MapPin
 } from 'lucide-react';
-import { predictFraudWithML } from './mFraudEngine.js';
+import { predictFraudWithML } from './mFraudEngine';
 import {
   SUPPORTED_LANGUAGES,
   TRANSLATIONS,
@@ -46,6 +46,10 @@ import {
   getCachedTranslation,
   translateText
 } from './translations';
+import {
+  DataPrivacyFloatingButton,
+  DataPrivacyPage
+} from './DataPrivacyPage';
 
 // Reusable component that dynamically translates & caches any text block across all pages
 function Trans({ text, lang }) {
@@ -2740,7 +2744,24 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* PAGE 6: DATA HANDLING & PRIVACY */}
+        {activeTab === 'privacy' && (
+          <DataPrivacyPage
+            lang={lang}
+            onBack={() => setActiveTab('checker')}
+          />
+        )}
       </main>
+
+      {/* LEFT-SIDE FLOATING DATA & PRIVACY BUTTON */}
+      <DataPrivacyFloatingButton
+        lang={lang}
+        activeTab={activeTab}
+        onClick={() =>
+          setActiveTab((prev) => (prev === 'privacy' ? 'checker' : 'privacy'))
+        }
+      />
 
       {/* FLOATING ACTION BUTTONS */}
       <div className="fixed bottom-5 left-5 z-40">
