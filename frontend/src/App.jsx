@@ -36,7 +36,7 @@ import {
   Languages,
   MapPin
 } from 'lucide-react';
-import { predictFraudWithML } from './mlFraudEngine';
+import { predictFraudWithML } from './mFraudEngine.js';
 import {
   SUPPORTED_LANGUAGES,
   TRANSLATIONS,
@@ -892,7 +892,6 @@ export default function App() {
           setLocationBanner(null);
         }
       } else {
-        // Permission denied or geolocation unavailable -> stay on English and show notice
         setLang('en');
         setLocationBanner({ type: 'denied' });
       }
@@ -900,7 +899,6 @@ export default function App() {
 
     syncLanguageFromLocation();
 
-    // Watch live browser permission changes so granting location access immediately switches language
     if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
       navigator.permissions
         .query({ name: 'geolocation' })
@@ -980,7 +978,7 @@ export default function App() {
   const [formDateISO, setFormDateISO] = useState(getTodayISO);
   const [formPhotoData, setFormPhotoData] = useState(null);
 
-  // Diagnostic Chatbot States (All rendered dynamically through <Trans> so entire history translates live!)
+  // Diagnostic Chatbot States
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [currentNodeKey, setCurrentNodeKey] = useState('root');
@@ -1222,7 +1220,7 @@ export default function App() {
     recognition.start();
   };
 
-  // Connected to Citizen Ledger + FastAPI ML Backend + Local Fallback Engine
+  // Connected to Citizen Ledger + Multilingual FastAPI ML Backend + Local Fallback Engine
   const analyzeSuspiciousInput = async (overrideText = null) => {
     const isOverride = typeof overrideText === 'string';
     const textToAnalyze = (isOverride ? overrideText : inputText).trim();
@@ -1251,6 +1249,8 @@ export default function App() {
       if (reportedMatch) {
         setResult({
           status: 'DANGER',
+          prediction: 'SPAM',
+          detected_language: 'phone_number',
           score: 97,
           headline: 'STOP! NUMBER REPORTED BY CITIZENS FOR FRAUD!',
           simpleReason: `This number matches a citizen complaint registered under "${reportedMatch.category}" (${reportedMatch.title}). Do not trust this caller!`,
@@ -1267,17 +1267,20 @@ export default function App() {
       }
     }
 
-    // Step 2: Query FastAPI ML Engine, falling back to local JS engine if offline
+    // Step 2: Query FastAPI Multilingual ML Engine, falling back to local JS engine if offline
     try {
+      const API_BASE =
+        import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
       const formData = new FormData();
       if (textToAnalyze) {
         formData.append('text', textToAnalyze);
       }
+      formData.append('lang', lang);
       if (fileToAnalyze) {
         formData.append('file', fileToAnalyze);
       }
 
-      const response = await fetch('http://127.0.0.1:8000/api/analyze', {
+      const response = await fetch(`${API_BASE}/api/analyze`, {
         method: 'POST',
         body: formData
       });
@@ -1454,7 +1457,7 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Regional Language Switcher (Auto-updates via geolocation; user can manually switch anytime) */}
+            {/* Regional Language Switcher */}
             <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 gap-1.5">
               <Languages className="w-4 h-4 text-emerald-400 shrink-0" />
               <select
@@ -1734,7 +1737,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* GIANT VISUAL VERDICT CARD (Fully translated via <Trans>) */}
+            {/* GIANT VISUAL VERDICT CARD */}
             {result && (
               <div
                 className={`rounded-3xl p-6 md:p-8 shadow-xl border-4 transition-all ${
@@ -1766,6 +1769,16 @@ export default function App() {
                       <span className="inline-block bg-black/25 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider">
                         {t.riskScoreLabel}: {result.score}%
                       </span>
+                      {result.prediction && (
+                        <span className="inline-block bg-black/30 px-3 py-1 rounded-full text-xs font-black uppercase">
+                          Class: {result.prediction}
+                        </span>
+                      )}
+                      {result.detected_language && (
+                        <span className="inline-block bg-white/20 px-3 py-1 rounded-full text-xs font-bold uppercase">
+                          🌐 {result.detected_language}
+                        </span>
+                      )}
                       {result.engine && (
                         <span className="inline-block bg-white/20 px-3 py-1 rounded-full text-xs font-bold">
                           ⚡ <Trans text={result.engine} lang={lang} />
@@ -2153,7 +2166,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Selected Year Deep Dive Card (Translated dynamically) */}
+                {/* Selected Year Deep Dive Card */}
                 <div className="bg-slate-900 text-white rounded-3xl p-5 md:p-6 shadow-xl border-2 border-purple-500 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-700 pb-4">
                     <div className="flex items-center gap-3">
@@ -2624,7 +2637,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* MONTH-WISE COMPLAINTS (Every citizen story translated into active language!) */}
+            {/* MONTH-WISE COMPLAINTS */}
             <div className="space-y-6">
               {complaintsByMonthForSelectedYear.length === 0 ? (
                 <div className="bg-white rounded-3xl p-8 text-center border border-slate-200 text-slate-500 font-semibold">
@@ -2745,7 +2758,7 @@ export default function App() {
         </button>
       </div>
 
-      {/* FLOATING HELPER AI CASE INVESTIGATOR (Entire conversation translated live!) */}
+      {/* FLOATING HELPER AI CASE INVESTIGATOR */}
       <div className="fixed bottom-5 right-5 z-40">
         {!isChatOpen ? (
           <button
@@ -2845,7 +2858,7 @@ export default function App() {
         )}
       </div>
 
-      {/* CITIZEN COMPLAINT REGISTRATION / EDIT MODAL (100% Translated) */}
+      {/* CITIZEN COMPLAINT REGISTRATION / EDIT MODAL */}
       {showComplaintForm && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl border-2 border-emerald-500 overflow-hidden my-8">

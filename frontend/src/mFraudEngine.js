@@ -1,8 +1,8 @@
 /**
- * CyberKavach Fraud, Phishing, Spam & Telecom Detection Engine (Client-Side)
+ * CyberKavach Multilingual Fraud, Phishing, Spam & Telecom Detection Engine (Client-Side Fallback)
+ * - Supports English, Hindi/Hinglish, Telugu/Tenglish, Bengali/Banglish, and Marathi/Marathlish
  * - Passes genuine Indian mobile numbers (6-9 series), landlines, toll-free, and official helplines
  * - Flags spoofed VoIP caller IDs, international scam prefixes, and community-reported numbers
- * - Separates legitimate OTP/bank alerts, promotional spam, and high-risk Indian scams
  */
 
 const OFFICIAL_HELPLINES = {
@@ -78,7 +78,7 @@ const TELECOM_PREFIX_RULES = [
 ];
 
 const TOKEN_WEIGHTS = {
-  // High-risk financial & KYC scam triggers
+  // High-risk financial & KYC scam triggers (English)
   kyc: 2.3,
   suspended: 2.1,
   blocked: 1.9,
@@ -140,7 +140,7 @@ const TOKEN_WEIGHTS = {
   expires: 1.6,
   click: 1.4,
 
-  // Promotional spam words (moderate weight)
+  // Promotional spam words
   offer: 0.7,
   discount: 0.7,
   sale: 0.6,
@@ -150,8 +150,58 @@ const TOKEN_WEIGHTS = {
   exclusive: 0.7,
   loan: 0.9,
   congratulations: 1.3,
-  congrats: 1.2
+  congrats: 1.2,
+
+  // Multilingual native & transliterated scam triggers (Hindi, Telugu, Bengali, Marathi)
+  turant: 1.5,
+  ventane: 1.5,
+  taratari: 1.5,
+  lavkar: 1.5,
+  'बंद': 2.0,
+  'ब्लॉक': 2.2,
+  'लॉटरी': 2.8,
+  'वारंट': 2.9,
+  'इनाम': 2.0,
+  'सीबीआई': 2.8,
+  'बिजली': 2.0,
+  'బ్లాక్': 2.2,
+  'లాటరీ': 2.8,
+  'వెంటనే': 1.6,
+  'బహుమతి': 2.0,
+  'విద్యుత్': 2.0,
+  'ব্লক': 2.2,
+  'লটারি': 2.8,
+  'পুরস্কার': 2.0,
+  'কাস্টমস': 2.5,
+  'फसवणूक': 2.4,
+  'बक्षीस': 2.0,
+  'वीज': 2.0
 };
+
+function detectLanguage(text) {
+  if (/[\u0C00-\u0C7F]/.test(text)) return 'te';
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn';
+  if (/[\u0900-\u097F]/.test(text)) {
+    if (/(ळ|आहे|आहेत|तुमच्या|तुमचे|मध्ये|म्हणून|झाले|करा|द्या|लागली)/.test(text)) {
+      return 'mr';
+    }
+    return 'hi';
+  }
+  const lower = text.toLowerCase();
+  if (/\b(mee|meeru|cheyandi|avuthundi|unnanu|vellanu|ventane|sampadinchandi|nanna|amma)\b/.test(lower)) {
+    return 'te (Tenglish)';
+  }
+  if (/\b(apnar|korun|ache|hoyeche|taka|ajke|bolchi|korben|bari)\b/.test(lower)) {
+    return 'bn (Banglish)';
+  }
+  if (/\b(tumchya|tumche|ahe|kara|madhe|lagli|mhanun|kamava|pathav|aai)\b/.test(lower)) {
+    return 'mr (Marathlish)';
+  }
+  if (/\b(aapka|aapki|karein|hai|hain|nahi|turant|bhejein|kamayein|jeete|hoon|mummy)\b/.test(lower)) {
+    return 'hi (Hinglish)';
+  }
+  return 'en';
+}
 
 function calculateShannonEntropy(str) {
   if (!str || str.length === 0) return 0;
@@ -188,6 +238,8 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
   if (OFFICIAL_HELPLINES[digitsOnly]) {
     return {
       status: 'SAFE',
+      prediction: 'HAM',
+      detected_language: 'phone_number',
       score: 5,
       headline: `OFFICIAL INDIAN HELPLINE (${digitsOnly})`,
       simpleReason: `${digitsOnly} is the verified ${OFFICIAL_HELPLINES[digitsOnly]}.`,
@@ -200,11 +252,13 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
     };
   }
 
-  // 2. Known Scam International & TRAI Domestic Prefixes (Strict StartsWith Only)
+  // 2. Known Scam International & TRAI Domestic Prefixes
   for (const rule of TELECOM_PREFIX_RULES) {
     if (rule.prefixes.some((p) => compact.startsWith(p))) {
       return {
         status: rule.status,
+        prediction: rule.status === 'SAFE' ? 'HAM' : 'SPAM',
+        detected_language: 'phone_number',
         score: rule.score,
         headline: rule.headline,
         simpleReason: rule.reason,
@@ -229,6 +283,8 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
   if (/^(?:1800|1860)\d{6,8}$/.test(digitsOnly)) {
     return {
       status: 'SAFE',
+      prediction: 'HAM',
+      detected_language: 'phone_number',
       score: 14,
       headline: 'INDIAN TOLL-FREE CUSTOMER CARE FORMAT',
       simpleReason: `"${text}" follows a valid Indian toll-free (1800/1860) number format. Still verify the number on the official company website—not random Google search ads.`,
@@ -241,7 +297,7 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
     };
   }
 
-  // 4. Other International Numbers (Starts with + or 00, but NOT +91 / 0091)
+  // 4. Other International Numbers
   const isForeignFormat =
     (compact.startsWith('+') && !compact.startsWith('+91')) ||
     (compact.startsWith('00') && !compact.startsWith('0091'));
@@ -249,6 +305,8 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
   if (isForeignFormat) {
     return {
       status: 'SUSPICIOUS',
+      prediction: 'SPAM',
+      detected_language: 'phone_number',
       score: 52,
       headline: 'CAUTION: UNVERIFIED INTERNATIONAL CALLER',
       simpleReason: `"${text}" is a foreign phone number outside India. If you are not expecting a call from family or colleagues abroad, treat it cautiously—scammers frequently use foreign VoIP lines.`,
@@ -271,10 +329,18 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
   } else if (compact.startsWith('0091') && digitsOnly.length === 14) {
     subscriber = digitsOnly.slice(4);
     hadIndianPrefix = true;
-  } else if (digitsOnly.length === 12 && digitsOnly.startsWith('91') && /^[6-9]/.test(digitsOnly.slice(2))) {
+  } else if (
+    digitsOnly.length === 12 &&
+    digitsOnly.startsWith('91') &&
+    /^[6-9]/.test(digitsOnly.slice(2))
+  ) {
     subscriber = digitsOnly.slice(2);
     hadIndianPrefix = true;
-  } else if (digitsOnly.length === 11 && digitsOnly.startsWith('0') && /^[6-9]/.test(digitsOnly.slice(1))) {
+  } else if (
+    digitsOnly.length === 11 &&
+    digitsOnly.startsWith('0') &&
+    /^[6-9]/.test(digitsOnly.slice(1))
+  ) {
     subscriber = digitsOnly.slice(1);
     hadIndianPrefix = true;
   }
@@ -282,21 +348,32 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
   // 6. Synthetic / Spoofed Caller ID Detection
   const digitEntropy = calculateShannonEntropy(subscriber);
   const isAllSame = /^(\d)\1+$/.test(subscriber);
-  const hasSixRepeated = /(\d)\1{5,}/.test(subscriber); // e.g., 9999990000, 8111111118
-  const isAlternatingPair = subscriber.length >= 8 && /^(\d\d)\1{3,}$/.test(subscriber); // e.g., 9898989898
+  const hasSixRepeated = /(\d)\1{5,}/.test(subscriber);
+  const isAlternatingPair =
+    subscriber.length >= 8 && /^(\d\d)\1{3,}$/.test(subscriber);
   const isSequential =
     subscriber.length >= 7 &&
     ('01234567890123456'.includes(subscriber) ||
       '98765432109876543'.includes(subscriber) ||
       '1234567890'.includes(subscriber));
 
-  if (isAllSame || hasSixRepeated || isSequential || (subscriber.length >= 7 && digitEntropy < 1.35)) {
+  if (
+    isAllSame ||
+    hasSixRepeated ||
+    isSequential ||
+    (subscriber.length >= 7 && digitEntropy < 1.35)
+  ) {
     return {
       status: 'DANGER',
+      prediction: 'SPAM',
+      detected_language: 'phone_number',
       score: 96,
       headline: 'STOP! FAKE / SPOOFED SPAM CALLER ID DETECTED',
       simpleReason: `"${text}" uses a repetitive, sequential, or computer-generated caller ID pattern (Entropy: ${digitEntropy}). Real telecom subscribers are not assigned synthetic numbers like this.`,
-      detected_indicators: [`Synthetic Pattern (Entropy ${digitEntropy})`, 'VoIP Caller ID Spoofing'],
+      detected_indicators: [
+        `Synthetic Pattern (Entropy ${digitEntropy})`,
+        'VoIP Caller ID Spoofing'
+      ],
       engine: 'CyberKavach Entropy Engine',
       actions: [
         'Do NOT trust or answer calls from this spoofed caller ID.',
@@ -306,10 +383,12 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
     };
   }
 
-  // 7. Indian Landline Format (e.g., 040-23456789, 022-26543210, 080-41234567 -> 10-11 digits starting with 0)
+  // 7. Indian Landline Format
   if (!hadIndianPrefix && /^0[1-8]\d{8,9}$/.test(digitsOnly)) {
     return {
       status: 'SAFE',
+      prediction: 'HAM',
+      detected_language: 'phone_number',
       score: 18,
       headline: 'VALID INDIAN LANDLINE FORMAT — NO COMPLAINTS FOUND',
       simpleReason: `"${text}" matches a standard Indian STD landline number format with no spam complaints or spoofing signatures found.`,
@@ -322,10 +401,12 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
     };
   }
 
-  // 8. Abnormal Length Check (Not 10-digit Indian mobile)
+  // 8. Abnormal Length Check
   if (subscriber.length !== 10) {
     return {
       status: 'DANGER',
+      prediction: 'SPAM',
+      detected_language: 'phone_number',
       score: 88,
       headline: 'DANGER! INVALID / ROGUE VOIP CALLER ID',
       simpleReason: `Standard Indian mobile numbers have 10 digits. "${text}" has an abnormal length (${subscriber.length} digits), commonly seen in internet robocallers and spoofed VoIP gateways.`,
@@ -339,10 +420,12 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
     };
   }
 
-  // 9. Invalid Mobile Starting Digit (Indian mobiles must start with 6, 7, 8, or 9)
+  // 9. Invalid Mobile Starting Digit
   if (!/^[6-9]\d{9}$/.test(subscriber)) {
     return {
       status: 'DANGER',
+      prediction: 'SPAM',
+      detected_language: 'phone_number',
       score: 89,
       headline: 'STOP! INVALID MOBILE SERIES / SPOOFED LINE',
       simpleReason: `Valid Indian mobile numbers always start with 6, 7, 8, or 9. "${text}" starts with "${subscriber[0]}", which indicates an automated spam dialer or spoofed VoIP line.`,
@@ -356,10 +439,12 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
     };
   }
 
-  // 10. Low-Entropy Virtual / Bulk Telemarketer Pattern (e.g., 9898989898 or 9000900090)
+  // 10. Low-Entropy Virtual / Bulk Telemarketer Pattern
   if (digitEntropy < 1.85 || isAlternatingPair) {
     return {
       status: 'SUSPICIOUS',
+      prediction: 'SPAM',
+      detected_language: 'phone_number',
       score: 56,
       headline: 'CAUTION: VIRTUAL / BULK TELEMARKETING PATTERN',
       simpleReason: `"${text}" has a highly repetitive digit pattern often used by virtual VoIP dialers or commercial call centers. Verify who is calling before sharing any info.`,
@@ -372,9 +457,11 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
     };
   }
 
-  // 11. Valid 10-Digit Indian Mobile Number (Passes real numbers cleanly, including 9000123456, 9876140321, etc.)
+  // 11. Valid 10-Digit Indian Mobile Number
   return {
     status: 'SAFE',
+    prediction: 'HAM',
+    detected_language: 'phone_number',
     score: 14,
     headline: 'VALID 10-DIGIT INDIAN MOBILE FORMAT — NO COMPLAINTS FOUND',
     simpleReason: `"${text}" matches a genuine 10-digit Indian mobile number format (6–9 series, natural entropy: ${digitEntropy}) with zero spoofing signatures or citizen fraud complaints.`,
@@ -388,8 +475,12 @@ function analyzePhoneNumber(text, compact, digitsOnly) {
   };
 }
 
-export function predictFraudWithML(rawText = '', file = null, communityComplaints = []) {
-  const text = (rawText || '').trim();
+export function predictFraudWithML(
+  rawText = '',
+  file = null,
+  communityComplaints = []
+) {
+  const text = (rawText || '').normalize('NFC').trim();
   const lower = text.toLowerCase();
   const compact = text.replace(/[\s\-().]/g, '');
   const digitsOnly = compact.replace(/\D/g, '');
@@ -400,6 +491,8 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
   if (reportedMatch) {
     return {
       status: 'DANGER',
+      prediction: 'SPAM',
+      detected_language: 'phone_number',
       score: 97,
       headline: 'STOP! NUMBER REPORTED BY CITIZENS FOR FRAUD!',
       simpleReason: `This number matches a citizen complaint registered under "${reportedMatch.category}" (${reportedMatch.title}). Do not trust this caller!`,
@@ -413,13 +506,15 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
     };
   }
 
-  // 1. PURE PHONE NUMBER INPUT CHECK (Strictly digits/formatting only — never confuses OTP SMS!)
+  // 1. PURE PHONE NUMBER INPUT CHECK
   const isPurePhoneInput =
     !file && digitsOnly.length >= 3 && /^[+\d][\d\s\-().]*$/.test(text);
 
   if (isPurePhoneInput) {
     return analyzePhoneNumber(text, compact, digitsOnly);
   }
+
+  const detectedLang = detectLanguage(text);
 
   // 2. EMBEDDED INTERNATIONAL SCAM PREFIX IN MESSAGE TEXT
   for (const rule of TELECOM_PREFIX_RULES) {
@@ -431,11 +526,13 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
       if (hasEmbeddedIntl) {
         return {
           status: rule.status,
+          prediction: 'SPAM',
+          detected_language: detectedLang,
           score: rule.score,
           headline: rule.headline,
           simpleReason: rule.reason,
           detected_indicators: [`Embedded ${rule.country} Number`],
-          engine: 'CyberKavach Hybrid Engine (Local)',
+          engine: 'CyberKavach Multilingual Local Engine',
           actions: [
             'Do NOT call back or reply on WhatsApp to this foreign number.',
             'Block the sender and report on sancharsaathi.gov.in.'
@@ -445,24 +542,39 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
     }
   }
 
-  // 3. COMPOUND SCAM PATTERN DETECTORS (High-Precision Indian Fraud Rules)
+  // 3. COMPOUND MULTILINGUAL SCAM PATTERN DETECTORS
   const detectedIndicators = [];
   let ruleFloorScore = 0;
 
-  const hasUrl = /(https?:\/\/[^\s]+|www\.[^\s]+|[a-z0-9-]+\.(?:ly|xyz|top|apk|tk|ml|cf|click|link|vip|buzz|club|online|site)\b)/i.test(lower);
-  const isShortener = /(bit\.ly|tinyurl\.com|t\.co|cutt\.ly|rb\.gy|shorturl|is\.gd|ow\.ly|tiny\.cc)/i.test(lower);
-  const hasMaliciousTld = /\.(?:xyz|top|tk|ml|cf|click|vip|buzz|club|apk)\b/i.test(lower);
+  const hasUrl =
+    /(https?:\/\/[^\s]+|www\.[^\s]+|[a-z0-9-]+\.(?:ly|xyz|top|apk|tk|ml|cf|click|link|vip|buzz|club|online|site)\b)/i.test(
+      lower
+    );
+  const isShortener =
+    /(bit\.ly|tinyurl\.com|t\.co|cutt\.ly|rb\.gy|shorturl|is\.gd|ow\.ly|tiny\.cc)/i.test(
+      lower
+    );
+  const hasMaliciousTld =
+    /\.(?:xyz|top|tk|ml|cf|click|vip|buzz|club|apk)\b/i.test(lower);
 
   // A. Malicious APK / Remote Screen-Sharing Malware
-  if (lower.includes('.apk') || fileName.endsWith('.apk') || /(download|install)\s+apk|anydesk|teamviewer|quicksupport|rustdesk/.test(lower)) {
+  if (
+    lower.includes('.apk') ||
+    fileName.endsWith('.apk') ||
+    /(download|install)\s+apk|anydesk|teamviewer|quicksupport|rustdesk/.test(lower)
+  ) {
     ruleFloorScore = Math.max(ruleFloorScore, 98);
-    detectedIndicators.append ? null : detectedIndicators.push('Malicious .APK / Remote Access App');
+    detectedIndicators.push('Malicious .APK / Remote Access App');
   }
 
   // B. Digital Arrest / Law Enforcement / TRAI Impersonation
   if (
-    /(cbi|police|customs|ncb|ed\b|trai|telecom department|digital arrest|warrant|supreme court|mumbai crime)/.test(lower) &&
-    /(parcel|drugs|illegal|video call|skype|arrest|disconnect|2 hours|press 9|aadhaar|money laundering|secret account)/.test(lower)
+    /(cbi|police|customs|ncb|ed\b|trai|telecom department|digital arrest|warrant|supreme court|mumbai crime|सीबीआई|कस्टम्स|वारंट|సైబర్ క్రైమ్|పోలీసుల|সাইবার পুলিশ|কাস্টমস|सायबर पोलीस)/.test(
+      lower
+    ) &&
+    /(parcel|drugs|illegal|video call|skype|arrest|disconnect|2 hours|press 9|aadhaar|money laundering|secret account|पार्सल|अवैध|वीडियो कॉल|పార్శిల్|అక్రమ|వీడియో కాల్|পার্সেলে|নিষিদ্ধ|ভিডিও কল|पार्सलमध्ये|बेकायदेशीर|व्हिडिओ कॉल)/.test(
+      lower
+    )
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 96);
     detectedIndicators.push('Digital Arrest / Authority Impersonation');
@@ -470,8 +582,12 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
 
   // C. Electricity / Utility Disconnection Threat
   if (
-    /(electricity|power|bijli|gas|water bill)/.test(lower) &&
-    /(disconnect|cut off|cut tonight|tonight|unpaid|previous month|call officer|9:30|8:30|update bill)/.test(lower)
+    /(electricity|power|bijli|gas|water bill|बिजली|current bill|కరెంట్ బిల్లు|విద్యుత్|electric bill|ইলেকট্রিক বিল|light bill|वीज बिल)/.test(
+      lower
+    ) &&
+    /(disconnect|cut off|cut tonight|tonight|unpaid|previous month|call officer|9:30|8:30|update bill|काट दिया|నిలిపివేయబడుతుంది|power cut|সংযোগ বিচ্ছিন্ন|line kete|तोडले जाईल|connection cut)/.test(
+      lower
+    )
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 94);
     detectedIndicators.push('Utility Disconnection Extortion Threat');
@@ -479,33 +595,50 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
 
   // D. Bank KYC / PAN / Account Freeze Phishing
   if (
-    /(kyc|pan card|pan\b|aadhaar|yono|sbi|hdfc|icici|axis|bank account|netbanking|debit card|credit card|fastag)/.test(lower) &&
-    /(block|blocked|suspend|suspended|freeze|frozen|deactivate|expire|expired|update now|verify now|link pan|share otp|share pin|click)/.test(lower) &&
-    !/(do not share|never share|not done by you|if not you)/.test(lower)
+    /(kyc|pan card|pan\b|aadhaar|yono|sbi|hdfc|icici|axis|bank account|netbanking|debit card|credit card|fastag|बैंक खाता|బ్యాంక్ ఖాతా|ব্যাংক অ্যাকাউন্ট|बँक खात्याची)/.test(
+      lower
+    ) &&
+    /(block|blocked|suspend|suspended|freeze|frozen|deactivate|expire|expired|update now|verify now|link pan|share otp|share pin|click|बंद कर|लिंक पर क्लिक|బ్లాక్|ముగుస్తుంది|లింక్ క్లిక్|ব্লক|শেষ হচ্ছে|লিঙ্কে ক্লিক|ब्लॉक|संपत आहे|लिंकवर क्लिक)/.test(
+      lower
+    ) &&
+    !/(do not share|never share|not done by you|if not you|share na karein|share cheyakandi|share korben na|sangu naka)/.test(
+      lower
+    )
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 93);
     detectedIndicators.push('Bank KYC / Account Suspension Phishing');
   }
 
-  // E. Lottery, KBC, Cashback & UPI QR Collect Traps
+  // E. Lottery, KBC, Cashback & Reward Traps
   if (
-    /(kbc|lottery|lucky draw|jackpot|prize money|won\s*(rs\.?|₹|\$)?\s*\d+|scratch card|cashback|reward points|redeem points)/.test(lower) &&
-    /(claim|click|link|whatsapp|upi|pin|qr|fee|processing|expire|redeem|collect|call)/.test(lower)
+    /(kbc|lottery|lucky draw|jackpot|prize money|won\s*(rs\.?|₹|\$)?\s*\d+|scratch card|cashback|reward points|redeem points|लकी ड्रॉ|इनाम|లాటరీ|బహుమతి|লটারি|পুরস্কার|लॉटरी|बक्षीस)/.test(
+      lower
+    ) &&
+    /(claim|click|link|whatsapp|upi|pin|qr|fee|processing|expire|redeem|collect|call|प्रोसेसिंग फीस|రిజిస్ట్రేషన్ ఫీజు|রেজিস্ট্রেশন ফি|नोंदणी शुल्क|bhejein|pay cheyandi|pathan|bharavi)/.test(
+      lower
+    )
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 92);
     detectedIndicators.push('Fake Lottery / Cashback / Reward Trap');
   }
 
   // F. UPI "Scan QR / Enter PIN to Receive Money" Trap
-  if (/(upi pin|scan qr|qr code|collect request)/.test(lower) && /(receive|refund|cashback|credit|get money|advance)/.test(lower)) {
+  if (
+    /(upi pin|scan qr|qr code|collect request)/.test(lower) &&
+    /(receive|refund|cashback|credit|get money|advance)/.test(lower)
+  ) {
     ruleFloorScore = Math.max(ruleFloorScore, 95);
     detectedIndicators.push('UPI PIN / QR Receive-Money Scam');
   }
 
   // G. Telegram / WhatsApp Part-Time Job / Task / VIP Stock IPO Scam
   if (
-    /(part[\s-]?time|work from home|earn\s*(rs\.?|₹)?\s*\d+|youtube like|google map review|prepaid task|vip stock|ipo allotment|guaranteed profit|daily income|investment group)/.test(lower) &&
-    /(telegram|whatsapp|daily|per day|commission|click|join|message|register|profit|200%|300%|salary)/.test(lower)
+    /(part[\s-]?time|work from home|earn\s*(rs\.?|₹)?\s*\d+|youtube like|google map review|prepaid task|vip stock|ipo allotment|guaranteed profit|daily income|investment group|पार्ट टाइम जॉब|పార్ట్ టైమ్ జాబ్|পার্ট টাইম কাজ|पार्ट टाइम काम)/.test(
+      lower
+    ) &&
+    /(telegram|whatsapp|daily|per day|commission|click|join|message|register|profit|200%|300%|salary|टेलीग्राम|టెలిగ్రామ్|টেলিগ্রামে|टेलिग्रामवर|kamayein|sampadinchandi|kamava)/.test(
+      lower
+    )
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 94);
     detectedIndicators.push('Fake Part-Time Job / Investment Trap');
@@ -513,29 +646,45 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
 
   // H. Emergency Relative / AI Voice-Clone Impersonation
   if (
-    /\b(mom|dad|papa|mummy|bhai|bro|sister|son|daughter|beta)\b/.test(lower) &&
-    /(hospital|accident|arrested|police station|emergency|bail|urgent|stuck)/.test(lower) &&
-    /(send|transfer|upi|gpay|phonepe|paytm|rs\.?|₹|lakh|thousand|money|account)/.test(lower)
+    /\b(mom|dad|papa|mummy|bhai|bro|sister|son|daughter|beta|nanna|amma|baba|aai)\b/.test(
+      lower
+    ) &&
+    /(hospital|accident|arrested|police station|emergency|bail|urgent|stuck|apghat)/.test(
+      lower
+    ) &&
+    /(send|transfer|upi|gpay|phonepe|paytm|rs\.?|₹|lakh|thousand|money|account|bhej|cheyandi|kore dao|pathav)/.test(
+      lower
+    )
   ) {
     ruleFloorScore = Math.max(ruleFloorScore, 91);
     detectedIndicators.push('Emergency Relative Money-Request Scam');
   }
 
   // I. Traffic E-Challan Phishing
-  if (/(e-?challan|traffic challan|rto|parivahan)/.test(lower) && (hasUrl || /(apk|pay immediately|blacklist|seize)/.test(lower))) {
+  if (
+    /(e-?challan|traffic challan|rto|parivahan)/.test(lower) &&
+    (hasUrl || /(apk|pay immediately|blacklist|seize)/.test(lower))
+  ) {
     ruleFloorScore = Math.max(ruleFloorScore, 92);
     detectedIndicators.push('Fake Traffic E-Challan Phishing');
   }
 
   // J. Shortened Link + Urgency / Action Phishing
-  if ((isShortener || hasMaliciousTld) && /(urgent|verify|update|claim|win|won|free|click|pay|block|expire|reward|loan|bonus)/.test(lower)) {
+  if (
+    (isShortener || hasMaliciousTld) &&
+    /(urgent|verify|update|claim|win|won|free|click|pay|block|expire|reward|loan|bonus|turant|ventane)/.test(
+      lower
+    )
+  ) {
     ruleFloorScore = Math.max(ruleFloorScore, 84);
     detectedIndicators.push('Suspicious Shortened / High-Risk Link');
   }
 
-  // 4. LEGITIMATE TRANSACTIONAL SMS & CASUAL CHAT GUARD (Prevents False Positives)
+  // 4. LEGITIMATE TRANSACTIONAL SMS & REGIONAL OTP GUARD
   const isLegitTransactional =
-    /(do not share|never share|not done by you|if not you|avl bal|available balance|out for delivery|delivered|recharge.*successful|booking confirmed|pnr\s*[:#-]?\s*\d+|valid for \d+ min)/.test(lower) &&
+    /(do not share|never share|not done by you|if not you|avl bal|available balance|out for delivery|delivered|recharge.*successful|booking confirmed|pnr\s*[:#-]?\s*\d+|valid for \d+ min|kisi ke saath share na|किसी के साथ शेयर न|सफलतापूर्वक भुगतान|evaritho share cheyakandi|ఎవరితో షేర్ చేయకండి|చెల్లించబడింది|karor sathe share korben na|কারোর সাথে শেয়ার করবেন না|ডেবিট করা হয়েছে|konyala hi sangu naka|कोणालाही सांगू नका|डेबिट झाली आहे|sangu nako|cheppaku|bolbi na)/.test(
+      lower
+    ) &&
     detectedIndicators.length === 0 &&
     !isShortener &&
     !hasMaliciousTld &&
@@ -544,12 +693,14 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
   if (isLegitTransactional) {
     return {
       status: 'SAFE',
+      prediction: 'HAM',
+      detected_language: detectedLang,
       score: 10,
       headline: 'LOOKS LIKE A LEGITIMATE TRANSACTIONAL / OTP ALERT',
       simpleReason:
         'This matches standard bank debit, OTP, delivery, or booking alert wording with no phishing links, .APK files, or coercion threats.',
       detected_indicators: ['Standard Transactional Alert Pattern'],
-      engine: 'CyberKavach Hybrid Engine (Local)',
+      engine: 'CyberKavach Multilingual Local Engine',
       actions: [
         'Never share this OTP with anyone—even if they claim to be from your bank or delivery company.',
         'If you did not initiate this transaction, call your bank’s official helpline or 1930.'
@@ -557,9 +708,11 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
     };
   }
 
-  // 5. WEIGHTED TOKEN + URL + PROMOTIONAL SPAM SCORING
+  // 5. UNICODE-SAFE WEIGHTED TOKEN + URL + PROMOTIONAL SPAM SCORING
   let z = -1.6;
-  const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
+  const tokens = lower
+    .split(/[\s!"#$%&'()*+,\-./:;<=>?@[\]^_`{|}~।॥]+/)
+    .filter(Boolean);
   let tokenSum = 0;
 
   tokens.forEach((tok) => {
@@ -589,8 +742,11 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
     z += 0.6;
   }
 
-  // Check if it is regular promotional / marketing spam
-  const promoHits = (lower.match(/\b(offer|discount|flat\s*\d+%|sale|hurry|limited\s*time|pre-?approved|credit\s*card|personal\s*loan|shop\s*now|order\s*now|use\s*code|coupon|t&c|unsubscribe|free\s*gift|exclusive)\b/g) || []).length;
+  const promoHits = (
+    lower.match(
+      /\b(offer|discount|flat\s*\d+%|sale|hurry|limited\s*time|pre-?approved|credit\s*card|personal\s*loan|shop\s*now|order\s*now|use\s*code|coupon|t&c|unsubscribe|free\s*gift|exclusive)\b/g
+    ) || []
+  ).length;
   const isPromoSpam = promoHits >= 2 && ruleFloorScore === 0;
 
   let riskScore = Math.max(5, Math.min(99, Math.round(sigmoid(z) * 100)));
@@ -599,14 +755,22 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
   if (isPromoSpam) {
     riskScore = Math.max(riskScore, 48);
     if (riskScore >= 65 && !isShortener && !hasMaliciousTld) {
-      riskScore = 58; // Keep pure marketing spam in SUSPICIOUS instead of crying wolf as DANGER
+      riskScore = 58;
     }
     detectedIndicators.push('Promotional / Bulk Marketing Spam');
   }
 
-  // Safe casual family/college chat dampening (ONLY when zero scam/spam indicators exist)
-  const isCasualChat = /\b(mom|dad|bhai|bro|sister|college|class|lecture|notes|assignment|lunch|dinner|reached|safely|meeting|tomorrow)\b/.test(lower);
-  if (isCasualChat && detectedIndicators.length === 0 && ruleFloorScore === 0 && !hasUrl) {
+  // Safe casual family/college chat dampening (English + Regional — ONLY when zero risk signals exist)
+  const isCasualChat =
+    /(mom|dad|mummy|papa|bhai|bro|sister|amma|nanna|aai|baba|college|class|lecture|notes|assignment|lunch|dinner|reached|safely|meeting|tomorrow|मम्मी|कॉलेज|అమ్మ|కాలేజీ|মা|কলেজে|आई|कॉलेजमध्ये)/.test(
+      lower
+    );
+  if (
+    isCasualChat &&
+    detectedIndicators.length === 0 &&
+    ruleFloorScore === 0 &&
+    !hasUrl
+  ) {
     riskScore = Math.min(riskScore, 12);
   }
 
@@ -614,11 +778,16 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
   if (riskScore >= 65) {
     return {
       status: 'DANGER',
+      prediction: 'SPAM',
+      detected_language: detectedLang,
       score: riskScore,
       headline: 'STOP! HIGH-RISK SCAM / PHISHING DETECTED!',
-      simpleReason: `Dangerous fraud patterns detected (${detectedIndicators.slice(0, 2).join(', ') || 'urgent financial/extortion triggers'}). Do not trust or respond to this message.`,
+      simpleReason: `Dangerous fraud patterns detected (${
+        detectedIndicators.slice(0, 2).join(', ') ||
+        'urgent financial/extortion triggers'
+      }). Do not trust or respond to this message.`,
       detected_indicators: detectedIndicators,
-      engine: 'CyberKavach Hybrid Engine (Local)',
+      engine: 'CyberKavach Multilingual Local Engine',
       actions: [
         'Do NOT click any link, download any .APK file, or stay on a video call.',
         'Never share your secret OTP, CVV, ATM PIN, or UPI PIN with anyone.',
@@ -630,6 +799,8 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
   if (riskScore >= 40) {
     return {
       status: 'SUSPICIOUS',
+      prediction: 'SPAM',
+      detected_language: detectedLang,
       score: riskScore,
       headline: isPromoSpam
         ? 'SPAM / PROMOTIONAL MARKETING MESSAGE'
@@ -638,7 +809,7 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
         ? 'This looks like unsolicited promotional or marketing spam. Avoid clicking unknown offer links or sharing personal details.'
         : 'This input contains cautionary signals (such as unverified links, urgency, or unsolicited offers). Verify through official channels first.',
       detected_indicators: detectedIndicators,
-      engine: 'CyberKavach Hybrid Engine (Local)',
+      engine: 'CyberKavach Multilingual Local Engine',
       actions: [
         'Never scan a QR code or enter your UPI PIN to receive money or cashback.',
         'Do not share OTPs or apply for loans via random SMS/WhatsApp links.',
@@ -649,12 +820,14 @@ export function predictFraudWithML(rawText = '', file = null, communityComplaint
 
   return {
     status: 'SAFE',
+    prediction: 'HAM',
+    detected_language: detectedLang,
     score: riskScore,
     headline: 'LOOKS SAFE (NO OBVIOUS SCAM FOUND)',
     simpleReason:
       'No known phishing links, .APK malware, spoofed caller patterns, lottery traps, or urgent extortion threats were found.',
     detected_indicators: detectedIndicators,
-    engine: 'CyberKavach Hybrid Engine (Local)',
+    engine: 'CyberKavach Multilingual Local Engine',
     actions: [
       'Even on safe-looking messages, never share your secret OTP or UPI PIN.',
       'Verify any sudden money request by calling the person directly on their known number.'

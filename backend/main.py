@@ -3,6 +3,7 @@ import os
 import io
 import re
 import math
+import unicodedata
 import joblib
 from typing import Optional
 
@@ -21,7 +22,7 @@ try:
 except ImportError:
     sr = None
 
-app = FastAPI(title="CyberKavach AI Fraud Engine", version="1.2.0")
+app = FastAPI(title="CyberKavach AI Fraud Engine", version="1.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -43,6 +44,14 @@ if not os.path.exists(MODEL_PATH):
 print(f"Loading trained CyberKavach ML Model from: {MODEL_PATH}")
 model = joblib.load(MODEL_PATH)
 print("Model loaded successfully!")
+
+SPEECH_LANG_MAP = {
+    "en": "en-IN",
+    "hi": "hi-IN",
+    "te": "te-IN",
+    "bn": "bn-IN",
+    "mr": "mr-IN",
+}
 
 OFFICIAL_HELPLINES = {
     "100": "Police Emergency Helpline",
@@ -111,6 +120,27 @@ TELECOM_PREFIX_RULES = [
 ]
 
 
+def detect_language(text: str) -> str:
+    if re.search(r"[\u0C00-\u0C7F]", text):
+        return "te"
+    if re.search(r"[\u0980-\u09FF]", text):
+        return "bn"
+    if re.search(r"[\u0900-\u097F]", text):
+        if re.search(r"(ळ|आहे|आहेत|तुमच्या|तुमचे|मध्ये|म्हणून|झाले|करा|द्या|लागली)", text):
+            return "mr"
+        return "hi"
+    lower = text.lower()
+    if re.search(r"\b(mee|meeru|cheyandi|avuthundi|unnanu|vellanu|ventane|sampadinchandi|nanna|amma)\b", lower):
+        return "te (Tenglish)"
+    if re.search(r"\b(apnar|korun|ache|hoyeche|taka|ajke|bolchi|korben|bari)\b", lower):
+        return "bn (Banglish)"
+    if re.search(r"\b(tumchya|tumche|ahe|kara|madhe|lagli|mhanun|kamava|pathav|aai)\b", lower):
+        return "mr (Marathlish)"
+    if re.search(r"\b(aapka|aapki|karein|hai|hain|nahi|turant|bhejein|kamayein|jeete|hoon|mummy)\b", lower):
+        return "hi (Hinglish)"
+    return "en"
+
+
 def calculate_entropy(s: str) -> float:
     if not s:
         return 0.0
@@ -126,21 +156,26 @@ def extract_text_from_image(image_bytes: bytes) -> str:
         return ""
     try:
         image = Image.open(io.BytesIO(image_bytes))
-        return pytesseract.image_to_string(image).strip()
+        try:
+            # Uses Indic language packs if installed in Tesseract
+            return pytesseract.image_to_string(image, lang="eng+hin+tel+ben+mar").strip()
+        except Exception:
+            return pytesseract.image_to_string(image, lang="eng").strip()
     except Exception:
         return ""
 
 
-def transcribe_audio(audio_bytes: bytes) -> str:
+def transcribe_audio(audio_bytes: bytes, lang: str = "en") -> str:
     if sr is None:
         return ""
     try:
         r = sr.Recognizer()
+        speech_code = SPEECH_LANG_MAP.get(lang, "en-IN")
         with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
             audio_data = r.record(source)
             recognizer = getattr(r, "recognize_google", None)
             if recognizer:
-                return str(recognizer(audio_data)).strip()
+                return str(recognizer(audio_data, language=speech_code)).strip()
             return ""
     except Exception:
         return ""
@@ -154,6 +189,8 @@ def analyze_phone_number(raw_text: str) -> dict:
     if digits_only in OFFICIAL_HELPLINES:
         return {
             "status": "SAFE",
+            "prediction": "HAM",
+            "detected_language": "phone_number",
             "score": 5,
             "is_fraud": False,
             "headline": f"OFFICIAL INDIAN HELPLINE ({digits_only})",
@@ -165,7 +202,7 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": [OFFICIAL_HELPLINES[digits_only]],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Telecom Intelligence (v1.2)",
+            "engine": "CyberKavach Telecom Intelligence (v1.3)",
         }
 
     # 2. Strict Prefix Checks
@@ -174,6 +211,8 @@ def analyze_phone_number(raw_text: str) -> dict:
             is_safe = rule["status"] == "SAFE"
             return {
                 "status": rule["status"],
+                "prediction": "HAM" if is_safe else "SPAM",
+                "detected_language": "phone_number",
                 "score": rule["score"],
                 "is_fraud": rule["status"] == "DANGER",
                 "headline": rule["headline"],
@@ -193,13 +232,15 @@ def analyze_phone_number(raw_text: str) -> dict:
                 "detected_indicators": [rule["country"]],
                 "extracted_media_text": "",
                 "modality": "phone_number",
-                "engine": "CyberKavach Telecom Prefix Engine (v1.2)",
+                "engine": "CyberKavach Telecom Prefix Engine (v1.3)",
             }
 
     # 3. Indian Toll-Free (1800 / 1860)
     if re.match(r"^(?:1800|1860)\d{6,8}$", digits_only):
         return {
             "status": "SAFE",
+            "prediction": "HAM",
+            "detected_language": "phone_number",
             "score": 14,
             "is_fraud": False,
             "headline": "INDIAN TOLL-FREE CUSTOMER CARE FORMAT",
@@ -211,7 +252,7 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": ["Toll-Free 1800/1860 Format"],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Telecom Intelligence (v1.2)",
+            "engine": "CyberKavach Telecom Intelligence (v1.3)",
         }
 
     # 4. Other International Numbers
@@ -221,6 +262,8 @@ def analyze_phone_number(raw_text: str) -> dict:
     if is_foreign:
         return {
             "status": "SUSPICIOUS",
+            "prediction": "SPAM",
+            "detected_language": "phone_number",
             "score": 52,
             "is_fraud": False,
             "headline": "CAUTION: UNVERIFIED INTERNATIONAL CALLER",
@@ -232,7 +275,7 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": ["Unverified Foreign Prefix"],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Telecom Intelligence (v1.2)",
+            "engine": "CyberKavach Telecom Intelligence (v1.3)",
         }
 
     # 5. Normalize Indian Country / STD Prefix
@@ -265,6 +308,8 @@ def analyze_phone_number(raw_text: str) -> dict:
     if is_all_same or has_six_repeated or is_sequential or (len(subscriber) >= 7 and entropy < 1.35):
         return {
             "status": "DANGER",
+            "prediction": "SPAM",
+            "detected_language": "phone_number",
             "score": 96,
             "is_fraud": True,
             "headline": "STOP! FAKE / SPOOFED SPAM CALLER ID DETECTED",
@@ -277,13 +322,15 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": [f"Synthetic Pattern (Entropy {entropy})", "VoIP Caller ID Spoofing"],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Entropy Engine (v1.2)",
+            "engine": "CyberKavach Entropy Engine (v1.3)",
         }
 
     # 7. Indian STD Landline (10-11 digits starting with 0)
     if not had_indian_prefix and re.match(r"^0[1-8]\d{8,9}$", digits_only):
         return {
             "status": "SAFE",
+            "prediction": "HAM",
+            "detected_language": "phone_number",
             "score": 18,
             "is_fraud": False,
             "headline": "VALID INDIAN LANDLINE FORMAT — NO COMPLAINTS FOUND",
@@ -295,13 +342,15 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": ["Valid STD Landline Format"],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Telecom Intelligence (v1.2)",
+            "engine": "CyberKavach Telecom Intelligence (v1.3)",
         }
 
     # 8. Abnormal Subscriber Length
     if len(subscriber) != 10:
         return {
             "status": "DANGER",
+            "prediction": "SPAM",
+            "detected_language": "phone_number",
             "score": 88,
             "is_fraud": True,
             "headline": "DANGER! INVALID / ROGUE VOIP CALLER ID",
@@ -314,13 +363,15 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": [f"Abnormal Length ({len(subscriber)} digits)"],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Telecom Intelligence (v1.2)",
+            "engine": "CyberKavach Telecom Intelligence (v1.3)",
         }
 
     # 9. Invalid Mobile Starting Digit
     if not re.match(r"^[6-9]\d{9}$", subscriber):
         return {
             "status": "DANGER",
+            "prediction": "SPAM",
+            "detected_language": "phone_number",
             "score": 89,
             "is_fraud": True,
             "headline": "STOP! INVALID MOBILE SERIES / SPOOFED LINE",
@@ -332,13 +383,15 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": [f"Invalid Starting Digit ({subscriber[0]})"],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Telecom Intelligence (v1.2)",
+            "engine": "CyberKavach Telecom Intelligence (v1.3)",
         }
 
     # 10. Low-Entropy Virtual / Bulk Telemarketer Pattern
     if entropy < 1.85 or is_alternating_pair:
         return {
             "status": "SUSPICIOUS",
+            "prediction": "SPAM",
+            "detected_language": "phone_number",
             "score": 56,
             "is_fraud": False,
             "headline": "CAUTION: VIRTUAL / BULK TELEMARKETING PATTERN",
@@ -350,12 +403,14 @@ def analyze_phone_number(raw_text: str) -> dict:
             "detected_indicators": [f"Low Digit Entropy ({entropy})"],
             "extracted_media_text": "",
             "modality": "phone_number",
-            "engine": "CyberKavach Entropy Engine (v1.2)",
+            "engine": "CyberKavach Entropy Engine (v1.3)",
         }
 
     # 11. Valid 10-Digit Indian Mobile Number
     return {
         "status": "SAFE",
+        "prediction": "HAM",
+        "detected_language": "phone_number",
         "score": 14,
         "is_fraud": False,
         "headline": "VALID 10-DIGIT INDIAN MOBILE FORMAT — NO COMPLAINTS FOUND",
@@ -368,18 +423,24 @@ def analyze_phone_number(raw_text: str) -> dict:
         "detected_indicators": ["Valid 10-Digit Mobile Format"],
         "extracted_media_text": "",
         "modality": "phone_number",
-        "engine": "CyberKavach Telecom Intelligence (v1.2)",
+        "engine": "CyberKavach Telecom Intelligence (v1.3)",
     }
 
 
 @app.get("/")
 def read_root():
-    return {"status": "online", "service": "CyberKavach AI Engine", "model_loaded": True}
+    return {
+        "status": "online",
+        "service": "CyberKavach Multilingual AI Engine",
+        "version": "1.3.0",
+        "model_loaded": True,
+    }
 
 
 @app.post("/api/analyze")
 async def analyze(
     text: Optional[str] = Form(""),
+    lang: Optional[str] = Form("en"),
     file: Optional[UploadFile] = File(None),
 ):
     extracted_media_text = ""
@@ -396,9 +457,11 @@ async def analyze(
             extracted_media_text = extract_text_from_image(file_bytes)
         elif content_type.startswith("audio/"):
             modality_detected = "audio_transcript"
-            extracted_media_text = transcribe_audio(file_bytes)
+            extracted_media_text = transcribe_audio(file_bytes, lang=lang or "en")
 
-    combined_text = f"{text or ''} {extracted_media_text}".strip()
+    combined_text = unicodedata.normalize(
+        "NFC", f"{text or ''} {extracted_media_text}".strip()
+    )
 
     if not combined_text and not uploaded_filename.endswith(".apk"):
         raise HTTPException(
@@ -406,7 +469,7 @@ async def analyze(
             detail="Please provide a message, phone number, link, or readable media file.",
         )
 
-    # 0. ROUTE PURE PHONE NUMBERS DIRECTLY TO TELECOM ENGINE (Avoids TF-IDF OOV noise)
+    # 0. ROUTE PURE PHONE NUMBERS DIRECTLY TO TELECOM ENGINE
     compact_text = re.sub(r"[\s\-().]", "", combined_text)
     digits_only = re.sub(r"\D", "", compact_text)
     is_pure_phone = (
@@ -417,7 +480,9 @@ async def analyze(
     if is_pure_phone:
         return analyze_phone_number(combined_text)
 
-    # 1. BASE ML MODEL PREDICTION (TF-IDF + Balanced Logistic SGD)
+    detected_lang = detect_language(combined_text)
+
+    # 1. BASE MULTILINGUAL ML MODEL PREDICTION (Word + Char N-Gram TF-IDF + Balanced Logistic SGD)
     probs = model.predict_proba([combined_text or uploaded_filename])[0]
     base_ml_score = int(round(float(probs[1]) * 100))
     score = base_ml_score
@@ -437,12 +502,16 @@ async def analyze(
     )
     has_malicious_tld = bool(re.search(r"\.(?:xyz|top|tk|ml|cf|click|vip|buzz|club|apk)\b", lower_text))
 
-    # 2. HIGH-PRECISION INDIAN FRAUD & PHISHING GUARDRAILS
+    # 2. HIGH-PRECISION MULTILINGUAL INDIAN FRAUD & PHISHING GUARDRAILS
     # A. Malicious APK / Remote Screen-Sharing Apps
     if (
         ".apk" in lower_text
         or uploaded_filename.endswith(".apk")
-        or re.search(r"(download|install)\s+apk|anydesk|teamviewer|quicksupport|rustdesk", lower_text)
+        or re.search(
+            r"(download|install)\s+apk|anydesk|teamviewer|quicksupport|rustdesk|इंस्टॉल|ఇన్‌స్టాల్|ডাউনলোড|इन्स्टॉल",
+            lower_text,
+        )
+        and (".apk" in lower_text or "anydesk" in lower_text or "teamviewer" in lower_text or "challan" in lower_text)
     ):
         rule_floor = max(rule_floor, 98)
         detected_indicators.append("Malicious .APK / Remote access app")
@@ -452,45 +521,54 @@ async def analyze(
         rule_floor = max(rule_floor, 97)
         detected_indicators.append("Embedded international scam number")
 
-    # C. Digital Arrest / Law Enforcement / TRAI Impersonation
+    # C. Digital Arrest / Law Enforcement / TRAI Impersonation (English + Regional)
     if re.search(
-        r"(cbi|police|customs|ncb|trai|telecom department|digital arrest|warrant|supreme court|mumbai crime)",
+        r"(cbi|police|customs|ncb|trai|telecom department|digital arrest|warrant|supreme court|mumbai crime|सीबीआई|कस्टम्स|वारंट|సైబర్ క్రైమ్|పోలీసుల|সাইবার পুলিশ|কাস্টমস|सायबर पोलीस)",
         lower_text,
     ) and re.search(
-        r"(parcel|drugs|illegal|video call|skype|arrest|disconnect|2 hours|press 9|aadhaar|money laundering|secret account)",
+        r"(parcel|drugs|illegal|video call|skype|arrest|disconnect|2 hours|press 9|aadhaar|money laundering|secret account|पार्सल|अवैध|वीडियो कॉल|పార్శిల్|అక్రమ|వీడియో కాల్|পার্সেলে|নিষিদ্ধ|ভিডিও কল|पार्सलमध्ये|बेकायदेशीर|व्हिडिओ कॉल)",
         lower_text,
     ):
         rule_floor = max(rule_floor, 96)
         detected_indicators.append("Digital Arrest / Authority impersonation")
 
-    # D. Electricity / Utility Disconnection Threat
-    if re.search(r"(electricity|power|bijli|gas|water bill)", lower_text) and re.search(
-        r"(disconnect|cut off|cut tonight|tonight|unpaid|previous month|call officer|9:30|8:30|update bill)",
+    # D. Electricity / Utility Disconnection Threat (English + Regional)
+    if re.search(
+        r"(electricity|power|bijli|gas|water bill|बिजली|current bill|కరెంట్ బిల్లు|విద్యుత్|electric bill|ইলেকট্রিক বিল|light bill|वीज बिल)",
+        lower_text,
+    ) and re.search(
+        r"(disconnect|cut off|cut tonight|tonight|unpaid|previous month|call officer|9:30|8:30|update bill|काट दिया|నిలిపివేయబడుతుంది|power cut|সংযোগ বিচ্ছিন্ন|line kete|तोडले जाईल|connection cut)",
         lower_text,
     ):
         rule_floor = max(rule_floor, 94)
         detected_indicators.append("Urgent utility disconnection threat")
 
-    # E. Bank KYC / PAN / Account Suspension Traps
+    # E. Bank KYC / PAN / Account Suspension Traps (English + Regional)
     if (
         re.search(
-            r"(kyc|pan card|\bpan\b|aadhaar|yono|sbi|hdfc|icici|axis|bank account|netbanking|debit card|credit card|fastag)",
+            r"(kyc|pan card|\bpan\b|aadhaar|yono|sbi|hdfc|icici|axis|bank account|netbanking|debit card|credit card|fastag|बैंक खाता|బ్యాంక్ ఖాతా|ব্যাংক অ্যাকাউন্ট|बँक खात्याची)",
             lower_text,
         )
         and re.search(
-            r"(block|blocked|suspend|suspended|freeze|frozen|deactivate|expire|expired|update now|verify now|link pan|share otp|share pin|click)",
+            r"(block|blocked|suspend|suspended|freeze|frozen|deactivate|expire|expired|update now|verify now|link pan|share otp|share pin|click|बंद कर|लिंक पर क्लिक|బ్లాక్|ముగుస్తుంది|లింక్ క్లిక్|ব্লক|শেষ হচ্ছে|লিঙ্কে ক্লিক|ब्लॉक|संपत आहे|लिंकवर क्लिक)",
             lower_text,
         )
-        and not re.search(r"(do not share|never share|not done by you|if not you)", lower_text)
+        and not re.search(
+            r"(do not share|never share|not done by you|if not you|share na karein|share cheyakandi|share korben na|sangu naka)",
+            lower_text,
+        )
     ):
         rule_floor = max(rule_floor, 93)
         detected_indicators.append("Bank KYC / Account suspension trap")
 
-    # F. Lottery, KBC, Cashback & Reward Traps
+    # F. Lottery, KBC, Cashback & Reward Traps (English + Regional)
     if re.search(
-        r"(kbc|lottery|lucky draw|jackpot|prize money|won\s*(?:rs\.?|₹|\$)?\s*\d+|scratch card|cashback|reward points|redeem points)",
+        r"(kbc|lottery|lucky draw|jackpot|prize money|won\s*(?:rs\.?|₹|\$)?\s*\d+|scratch card|cashback|reward points|redeem points|लकी ड्रॉ|इनाम|లాటరీ|బహుమతి|লটারি|পুরস্কার|लॉटरी|बक्षीस)",
         lower_text,
-    ) and re.search(r"(claim|click|link|whatsapp|upi|pin|qr|fee|processing|expire|redeem|collect|call)", lower_text):
+    ) and re.search(
+        r"(claim|click|link|whatsapp|upi|pin|qr|fee|processing|expire|redeem|collect|call|प्रोसेसिंग फीस|రిజిస్ట్రేషన్ ఫీజు|রেজিস্ট্রেশন ফি|नोंदणी शुल्क|bhejein|pay cheyandi|pathan|bharavi)",
+        lower_text,
+    ):
         rule_floor = max(rule_floor, 92)
         detected_indicators.append("Fake lottery / Cashback / Reward trap")
 
@@ -501,22 +579,22 @@ async def analyze(
         rule_floor = max(rule_floor, 95)
         detected_indicators.append("UPI PIN / QR receive-money scam")
 
-    # H. Part-Time Job / Telegram Task / VIP Stock IPO Scams
+    # H. Part-Time Job / Telegram Task / VIP Stock IPO Scams (English + Regional)
     if re.search(
-        r"(part[\s-]?time|work from home|earn\s*(?:rs\.?|₹)?\s*\d+|youtube like|google map review|prepaid task|vip stock|ipo allotment|guaranteed profit|daily income|investment group)",
+        r"(part[\s-]?time|work from home|earn\s*(?:rs\.?|₹)?\s*\d+|youtube like|google map review|prepaid task|vip stock|ipo allotment|guaranteed profit|daily income|investment group|पार्ट टाइम जॉब|పార్ట్ టైమ్ జాబ్|পার্ট টাইম কাজ|पार्ट टाइम काम)",
         lower_text,
     ) and re.search(
-        r"(telegram|whatsapp|daily|per day|commission|click|join|message|register|profit|200%|300%|salary)",
+        r"(telegram|whatsapp|daily|per day|commission|click|join|message|register|profit|200%|300%|salary|टेलीग्राम|టెలిగ్రామ్|টেলিগ্রামে|टेलिग्रामवर|kamayein|sampadinchandi|kamava)",
         lower_text,
     ):
         rule_floor = max(rule_floor, 94)
         detected_indicators.append("Fake part-time job / Investment trap")
 
-    # I. Emergency Relative / AI Voice-Clone Impersonation Scam
+    # I. Emergency Relative / AI Voice-Clone Impersonation Scam (English + Regional)
     if (
-        re.search(r"\b(mom|dad|papa|mummy|bhai|bro|sister|son|daughter|beta)\b", lower_text)
-        and re.search(r"(hospital|accident|arrested|police station|emergency|bail|urgent|stuck)", lower_text)
-        and re.search(r"(send|transfer|upi|gpay|phonepe|paytm|rs\.?|₹|lakh|thousand|money|account)", lower_text)
+        re.search(r"\b(mom|dad|papa|mummy|bhai|bro|sister|son|daughter|beta|nanna|amma|baba|aai)\b", lower_text)
+        and re.search(r"(hospital|accident|arrested|police station|emergency|bail|urgent|stuck|apghat)", lower_text)
+        and re.search(r"(send|transfer|upi|gpay|phonepe|paytm|rs\.?|₹|lakh|thousand|money|account|bhej|cheyandi|kore dao|pathav)", lower_text)
     ):
         rule_floor = max(rule_floor, 91)
         detected_indicators.append("Emergency relative money-request scam")
@@ -530,18 +608,24 @@ async def analyze(
 
     # K. Shortened / High-Risk Link + Phishing Bait
     if (is_shortener or has_malicious_tld) and re.search(
-        r"(urgent|verify|update|claim|win|won|free|click|pay|block|expire|reward|loan|bonus)", lower_text
+        r"(urgent|verify|update|claim|win|won|free|click|pay|block|expire|reward|loan|bonus|turant|ventane)",
+        lower_text,
     ):
         rule_floor = max(rule_floor, 84)
         detected_indicators.append("Suspicious shortened / High-risk link")
 
     score = max(score, rule_floor)
 
-    # 3. LEGITIMATE TRANSACTIONAL SMS & CASUAL CHAT GUARD (Prevents False Positives)
+    # 3. LEGITIMATE TRANSACTIONAL SMS & REGIONAL OTP GUARD (Prevents False Positives)
     is_legit_transactional = (
         bool(
             re.search(
-                r"(do not share|never share|not done by you|if not you|avl bal|available balance|out for delivery|delivered|recharge.*successful|booking confirmed|pnr\s*[:#-]?\s*\d+|valid for \d+ min)",
+                r"(do not share|never share|not done by you|if not you|avl bal|available balance|"
+                r"out for delivery|delivered|recharge.*successful|booking confirmed|pnr\s*[:#-]?\s*\d+|valid for \d+ min|"
+                r"kisi ke saath share na|किसी के साथ शेयर न|सफलतापूर्वक भुगतान|"
+                r"evaritho share cheyakandi|ఎవరితో షేర్ చేయకండి|చెల్లించబడింది|"
+                r"karor sathe share korben na|কারোর সাথে শেয়ার করবেন না|ডেবিট করা হয়েছে|"
+                r"konyala hi sangu naka|कोणालाही सांगू नका|डेबिट झाली आहे|sangu nako|cheppaku|bolbi na)",
                 lower_text,
             )
         )
@@ -554,6 +638,8 @@ async def analyze(
     if is_legit_transactional:
         return {
             "status": "SAFE",
+            "prediction": "HAM",
+            "detected_language": detected_lang,
             "score": min(score, 12),
             "is_fraud": False,
             "headline": "LOOKS LIKE A LEGITIMATE TRANSACTIONAL / OTP ALERT",
@@ -565,7 +651,7 @@ async def analyze(
             "detected_indicators": ["Standard Transactional Alert Pattern"],
             "extracted_media_text": extracted_media_text,
             "modality": modality_detected,
-            "engine": "CyberKavach Hybrid ML Engine (v1.2)",
+            "engine": "CyberKavach Multilingual Hybrid ML Engine (v1.3)",
         }
 
     # 4. PROMOTIONAL / MARKETING SPAM CALIBRATION
@@ -582,13 +668,19 @@ async def analyze(
             score = 58
         detected_indicators.append("Promotional / Bulk marketing spam")
 
-    # 5. SAFE CASUAL CONVERSATION DAMPENER (Only when ZERO risk signals exist)
-    casual_tokens = ["mom", "dad", "bhai", "bro", "sister", "college", "class", "lecture", "notes", "assignment", "lunch", "dinner", "reached safely"]
-    is_casual = any(re.search(rf"\b{re.escape(w)}\b", lower_text) for w in casual_tokens)
+    # 5. SAFE CASUAL CONVERSATION DAMPENER (English + Regional — ONLY when ZERO risk signals exist)
+    casual_tokens = [
+        "mom", "dad", "mummy", "papa", "bhai", "bro", "sister", "amma", "nanna", "aai", "baba",
+        "college", "class", "lecture", "notes", "assignment", "lunch", "dinner", "reached safely",
+        "मम्मी", "कॉलेज", "अम्मा", "అమ్మ", "కాలేజీ", "মা", "কলেজে", "आई", "कॉलेजमध्ये",
+    ]
+    is_casual = any(w in lower_text for w in casual_tokens)
     risky_words = [
         "disconnect", "arrest", "apk", "otp", "block", "warrant", "cut off",
         "upi", "transfer", "send", "pay", "money", "rs", "₹", "lakh", "thousand",
-        "hospital", "accident", "emergency", "urgent", "kyc", "pin", "cvv", "http", "www.", "bit.ly", "win", "won", "prize", "lottery",
+        "hospital", "accident", "emergency", "urgent", "kyc", "pin", "cvv",
+        "http", "www.", "bit.ly", "win", "won", "prize", "lottery",
+        "बंद", "ब्लॉक", "బ్లాక్", "లాటరీ", "ব্লক", "লটারি", "वारंट", "लिंक", "లింక్", "লিঙ্ক",
     ]
     no_risk_signals = (
         not any(w in lower_text for w in risky_words)
@@ -602,7 +694,7 @@ async def analyze(
     if score >= 65:
         status = "DANGER"
         headline = "STOP! HIGH-RISK SCAM / PHISHING DETECTED"
-        simple_reason = f"High-risk fraud patterns detected ({', '.join(detected_indicators[:2]) or 'ML phishing signature'})."
+        simple_reason = f"High-risk fraud patterns detected ({', '.join(detected_indicators[:2]) or 'Multilingual ML phishing signature'})."
         actions = [
             "Do NOT click any link, download any .APK file, or stay on a video call.",
             "Real banks, utility providers, and police never threaten disconnection or arrest over SMS/calls.",
@@ -635,6 +727,8 @@ async def analyze(
 
     return {
         "status": status,
+        "prediction": "SPAM" if score >= 40 else "HAM",
+        "detected_language": detected_lang,
         "score": score,
         "is_fraud": score >= 65,
         "headline": headline,
@@ -643,7 +737,7 @@ async def analyze(
         "detected_indicators": detected_indicators,
         "extracted_media_text": extracted_media_text,
         "modality": modality_detected,
-        "engine": "CyberKavach Hybrid ML Engine (v1.2)",
+        "engine": "CyberKavach Multilingual Hybrid ML Engine (v1.3)",
     }
 
 
