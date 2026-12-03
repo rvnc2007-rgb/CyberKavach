@@ -34,7 +34,10 @@ import {
   PlusCircle,
   FolderOpen,
   Languages,
-  MapPin
+  MapPin,
+  Copy,
+  Download,
+  QrCode
 } from 'lucide-react';
 import { predictFraudWithML } from './mFraudEngine';
 import {
@@ -50,8 +53,17 @@ import {
   DataPrivacyFloatingButton,
   DataPrivacyPage
 } from './DataPrivacyPage';
+import {
+  build1930ReportFromVerdict,
+  build1930ReportFromComplaint,
+  copyReportText,
+  downloadReportText
+} from './complaintGenerator';
+import {
+  moderateCitizenText,
+  validateProofImage
+} from './contentModeration';
 
-// Reusable component that dynamically translates & caches any text block across all pages
 function Trans({ text, lang }) {
   const [output, setOutput] = useState(
     () => getCachedTranslation(text, lang) || text || ''
@@ -82,7 +94,6 @@ function Trans({ text, lang }) {
   return <>{output}</>;
 }
 
-// 1. OFFICIAL INDIAN CYBER & DATA SECURITY PORTALS DIRECTORY
 const NATIONAL_CYBER_PORTALS = [
   {
     name: 'National Cybercrime Reporting Portal (NCRP)',
@@ -187,7 +198,6 @@ const PORTAL_AUDIENCES = [
   'Law Enforcement'
 ];
 
-// 2. BASE TRENDING SCAMS DATABASE
 const BASE_TRENDING_SCAMS = [
   {
     id: 1,
@@ -295,7 +305,6 @@ const BASE_TRENDING_SCAMS = [
   }
 ];
 
-// Fraud Categories for Citizen Reports & Pattern Monitor
 const COMPLAINT_CATEGORIES = [
   {
     name: 'Fake Traffic E-Challan & RTO APK Scam',
@@ -329,7 +338,6 @@ const COMPLAINT_CATEGORIES = [
   }
 ];
 
-// Initial Seeded Citizen Complaints
 const INITIAL_COMMUNITY_COMPLAINTS = [
   {
     id: 'c-101',
@@ -846,7 +854,6 @@ const DIAGNOSTIC_FLOW = {
 const STORAGE_KEY = 'cyberkavach_community_complaints_v1';
 const THREE_YEARS_MS = 3 * 365 * 24 * 60 * 60 * 1000;
 const PROMOTION_THRESHOLD = 3;
-
 const ENGLISH_MONTH_NAMES = MONTH_NAMES_BY_LANG.en;
 
 function getTodayISO() {
@@ -857,9 +864,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('checker');
   const [portalFilter, setPortalFilter] = useState('ALL');
 
-  // Language & Automatic Geolocation State
   const [lang, setLang] = useState('en');
-  const [locationBanner, setLocationBanner] = useState(null); // { type: 'auto' | 'denied', detail?: string }
+  const [locationBanner, setLocationBanner] = useState(null);
   const userManuallyChangedLangRef = useRef(false);
 
   const t = TRANSLATIONS[lang] || TRANSLATIONS.en;
@@ -876,7 +882,6 @@ export default function App() {
     setLocationBanner(null);
   };
 
-  // Automatic location-based language switching (fires on load AND immediately if permission changes to granted)
   useEffect(() => {
     let mounted = true;
     let permissionObj = null;
@@ -921,9 +926,7 @@ export default function App() {
             }
           };
         })
-        .catch(() => {
-          // Permissions API not supported in some browsers
-        });
+        .catch(() => {});
     }
 
     return () => {
@@ -932,7 +935,6 @@ export default function App() {
     };
   }, []);
 
-  // Scam Checker States
   const [inputText, setInputText] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [filePreview, setFilePreview] = useState(null);
@@ -940,13 +942,11 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [isListening, setIsListening] = useState(false);
 
-  // 10-Year Analytics View Mode: 'bar' | 'callers'
   const [chartView, setChartView] = useState('bar');
   const [selectedYearIdx, setSelectedYearIdx] = useState(
     TEN_YEAR_FRAUD_DATA.length - 1
   );
 
-  // Persistent Citizen Community Complaints Database
   const [complaints, setComplaints] = useState(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -969,7 +969,6 @@ export default function App() {
     }
   }, [complaints]);
 
-  // Community Page & Modal States
   const [selectedComplaintYear, setSelectedComplaintYear] = useState('2026');
   const [showComplaintForm, setShowComplaintForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -982,7 +981,6 @@ export default function App() {
   const [formDateISO, setFormDateISO] = useState(getTodayISO);
   const [formPhotoData, setFormPhotoData] = useState(null);
 
-  // Diagnostic Chatbot States
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [currentNodeKey, setCurrentNodeKey] = useState('root');
@@ -1002,7 +1000,6 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages, isChatOpen]);
 
-  // Pattern Monitor: auto-promotes categories reaching 3+ citizen reports
   const combinedTrendingScams = useMemo(() => {
     const counts = {};
     complaints.forEach((c) => {
@@ -1054,7 +1051,6 @@ export default function App() {
     return [...dynamicTrending, ...BASE_TRENDING_SCAMS];
   }, [complaints]);
 
-  // Group Complaints by Year & Month
   const availableComplaintYears = useMemo(() => {
     const yearsSet = new Set(['2026', '2025', '2024']);
     complaints.forEach((c) => {
@@ -1089,11 +1085,13 @@ export default function App() {
     );
   }, [complaints, selectedComplaintYear]);
 
-  const handleComplaintPhotoUpload = (e) => {
+  const handleComplaintPhotoUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      alert('Please upload a photo smaller than 4 MB.');
+    const check = await validateProofImage(file);
+    if (!check.allowed) {
+      alert(check.reason);
+      e.target.value = '';
       return;
     }
     const reader = new FileReader();
@@ -1139,6 +1137,12 @@ export default function App() {
 
     if (formDesc.trim().length < 15) {
       alert(t.alertShortDesc);
+      return;
+    }
+
+    const modCheck = moderateCitizenText(formReporter, formTitle, formDesc);
+    if (!modCheck.allowed) {
+      alert(modCheck.reason);
       return;
     }
 
@@ -1224,7 +1228,6 @@ export default function App() {
     recognition.start();
   };
 
-  // Connected to Citizen Ledger + Multilingual FastAPI ML Backend + Local Fallback Engine
   const analyzeSuspiciousInput = async (overrideText = null) => {
     const isOverride = typeof overrideText === 'string';
     const textToAnalyze = (isOverride ? overrideText : inputText).trim();
@@ -1238,7 +1241,6 @@ export default function App() {
     setLoading(true);
     setResult(null);
 
-    // Step 1: Always cross-check Citizen Community Complaints Ledger first
     const inputDigits = textToAnalyze.replace(/\D/g, '');
     if (inputDigits.length >= 6) {
       const targetTail = inputDigits.slice(-10);
@@ -1271,7 +1273,6 @@ export default function App() {
       }
     }
 
-    // Step 2: Query FastAPI Multilingual ML Engine, falling back to local JS engine if offline
     try {
       const API_BASE =
         import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
@@ -1316,7 +1317,6 @@ export default function App() {
     analyzeSuspiciousInput(sampleText);
   };
 
-  // Interactive Guided Case Investigator Handlers (Supports multilingual text queries)
   const handleSelectDiagnosticOption = (option) => {
     const nextNode = DIAGNOSTIC_FLOW[option.nextNode] || DIAGNOSTIC_FLOW.root;
     setCurrentNodeKey(option.nextNode);
@@ -1338,7 +1338,6 @@ export default function App() {
     setChatMessages((prev) => [...prev, { sender: 'user', text: userText }]);
     setChatInput('');
 
-    // If user typed in a regional language, translate to English for accurate intent routing
     const normalizedForRouting = /[\u0900-\u0D7F]/.test(userText)
       ? await translateText(userText, 'en')
       : userText;
@@ -1461,7 +1460,6 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Regional Language Switcher */}
             <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 gap-1.5">
               <Languages className="w-4 h-4 text-emerald-400 shrink-0" />
               <select
@@ -1503,7 +1501,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Location Auto-Update / Denied Notice Banner */}
         {locationBanner && (
           <div
             className={`border-t text-xs font-bold px-4 py-1.5 text-center flex items-center justify-center gap-2 ${
@@ -1653,7 +1650,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Quick Test Samples Bar for Live Demo */}
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 <span className="text-xs font-extrabold text-slate-500 uppercase tracking-wide mr-1">
                   {t.trySample}
@@ -1818,7 +1814,8 @@ export default function App() {
                     {result.extracted_media_text && (
                       <div className="mt-2 bg-black/20 p-2.5 rounded-xl text-xs font-mono text-left max-h-24 overflow-y-auto">
                         <span className="font-bold block text-emerald-200">
-                          {result.modality === 'image_ocr'
+                          {result.modality === 'image_ocr' ||
+                          result.modality === 'image_qr'
                             ? t.extractedFromPhoto
                             : t.transcribedFromAudio}
                         </span>
@@ -1827,6 +1824,99 @@ export default function App() {
                     )}
                   </div>
                 </div>
+
+                {/* DECODED UPI QR DETAILS */}
+                {result.upi_qr && (
+                  <div className="mt-5 bg-black/25 rounded-2xl p-4 border border-white/25 space-y-2 text-left">
+                    <div className="flex items-center gap-2 font-black text-sm uppercase tracking-wide">
+                      <QrCode className="w-5 h-5" />
+                      <span>Decoded UPI QR Payment Details</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs sm:text-sm font-bold">
+                      <div className="bg-black/20 rounded-xl px-3 py-2">
+                        <span className="opacity-75 block text-[11px]">
+                          UPI ID (VPA)
+                        </span>
+                        <span className="break-all">
+                          {result.upi_qr.upi_id || 'Unknown'}
+                        </span>
+                      </div>
+                      <div className="bg-black/20 rounded-xl px-3 py-2">
+                        <span className="opacity-75 block text-[11px]">
+                          Payee Name
+                        </span>
+                        <span>{result.upi_qr.payee_name || 'Not listed'}</span>
+                      </div>
+                      <div className="bg-black/20 rounded-xl px-3 py-2">
+                        <span className="opacity-75 block text-[11px]">
+                          Pre-Filled Debit Amount
+                        </span>
+                        <span>
+                          {result.upi_qr.amount
+                            ? `₹${result.upi_qr.amount}`
+                            : 'Open / User-entered'}
+                        </span>
+                      </div>
+                    </div>
+                    {result.upi_qr.note && (
+                      <div className="text-xs font-semibold opacity-95">
+                        QR Note: &ldquo;{result.upi_qr.note}&rdquo;
+                      </div>
+                    )}
+                    {result.upi_qr.warnings?.length > 0 && (
+                      <ul className="text-xs font-bold space-y-1 pt-1">
+                        {result.upi_qr.warnings.map((w, idx) => (
+                          <li key={idx}>
+                            ⚠️ <Trans text={w} lang={lang} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                {/* ONE-CLICK 1930 / CYBERCRIME.GOV.IN REPORT GENERATOR */}
+                {result.status !== 'SAFE' && (
+                  <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const txt = build1930ReportFromVerdict(
+                          inputText,
+                          result
+                        );
+                        const ok = await copyReportText(txt);
+                        alert(
+                          ok
+                            ? '1930 / cybercrime.gov.in complaint summary copied to clipboard!'
+                            : 'Could not copy automatically—use Download .TXT instead.'
+                        );
+                      }}
+                      className="bg-white hover:bg-slate-100 text-slate-950 font-black text-xs sm:text-sm px-4 py-2.5 rounded-xl shadow flex items-center gap-2"
+                    >
+                      <Copy className="w-4 h-4" />
+                      <span>Copy 1930 Complaint Summary</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt = build1930ReportFromVerdict(
+                          inputText,
+                          result
+                        );
+                        downloadReportText(
+                          txt,
+                          `CyberKavach_1930_Report_${Date.now()}.txt`
+                        );
+                      }}
+                      className="bg-slate-900 hover:bg-slate-800 text-white font-black text-xs sm:text-sm px-4 py-2.5 rounded-xl border border-white/30 shadow flex items-center gap-2"
+                    >
+                      <Download className="w-4 h-4 text-emerald-400" />
+                      <span>Download 1930 Draft (.TXT)</span>
+                    </button>
+                  </div>
+                )}
 
                 {result.actions && result.actions.length > 0 && (
                   <div className="mt-6 bg-black/20 rounded-2xl p-4 md:p-5">
@@ -2046,7 +2136,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* 4 Key Highlight Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-red-600 text-white rounded-2xl p-4 shadow">
                 <div className="text-xs font-bold uppercase opacity-85">
@@ -2087,7 +2176,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* VIEW 1: BAR GRAPH */}
             {chartView === 'bar' && (
               <div className="bg-white rounded-3xl p-5 md:p-6 shadow-md border border-slate-200 space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2170,7 +2258,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Selected Year Deep Dive Card */}
                 <div className="bg-slate-900 text-white rounded-3xl p-5 md:p-6 shadow-xl border-2 border-purple-500 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-700 pb-4">
                     <div className="flex items-center gap-3">
@@ -2294,7 +2381,6 @@ export default function App() {
               </div>
             )}
 
-            {/* VIEW 2: SPAM CALLERS & INTL CALLS */}
             {chartView === 'callers' && (
               <div className="bg-white rounded-3xl p-5 md:p-6 shadow-md border border-slate-200 space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2321,7 +2407,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Dual-Bar Interactive Caller Chart */}
                 <div className="pt-4 pb-2 px-2 overflow-x-auto">
                   <div className="min-w-[620px] h-64 flex items-end justify-between gap-3 border-b-2 border-slate-300 pb-2 px-2">
                     {TEN_YEAR_FRAUD_DATA.map((item, idx) => {
@@ -2389,7 +2474,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Selected Year Call Breakdown */}
                 <div className="bg-slate-900 text-white rounded-3xl p-5 md:p-6 shadow-xl border-2 border-red-500 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-lg font-black">
@@ -2446,7 +2530,6 @@ export default function App() {
               </div>
             )}
 
-            {/* 10-Year Category Share Breakdown */}
             <div className="bg-white rounded-3xl p-5 md:p-6 shadow-md border border-slate-200 space-y-4">
               <h3 className="text-lg font-extrabold text-slate-900">
                 {t.cumulativeShareHeading}
@@ -2504,7 +2587,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* Audience Filter Pills */}
             <div className="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 flex flex-wrap items-center gap-2">
               <span className="text-xs font-extrabold text-slate-500 uppercase mr-1">
                 {t.filterAudience}
@@ -2614,7 +2696,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* YEAR SELECTOR TABS */}
             <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <FolderOpen className="w-5 h-5 text-emerald-600" />
@@ -2641,7 +2722,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* MONTH-WISE COMPLAINTS */}
             <div className="space-y-6">
               {complaintsByMonthForSelectedYear.length === 0 ? (
                 <div className="bg-white rounded-3xl p-8 text-center border border-slate-200 text-slate-500 font-semibold">
@@ -2725,6 +2805,20 @@ export default function App() {
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                               <span>{t.editBtn}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const txt = build1930ReportFromComplaint(item);
+                                downloadReportText(
+                                  txt,
+                                  `CyberKavach_Report_${item.id}.txt`
+                                );
+                              }}
+                              className="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold text-xs px-3 py-2 rounded-xl border border-emerald-200 flex items-center gap-1.5"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>1930 .TXT</span>
                             </button>
                             <button
                               type="button"
